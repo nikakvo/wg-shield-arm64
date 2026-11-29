@@ -1825,7 +1825,9 @@ EOF
     ctl import wg-GP-1.conf >/dev/null
     date +%s > "$STATE/fake_hs"
     ctl up wg-GP-1 >/dev/null
-    check "up: on by default, one rule for Play services' uid to the address ping resolved" "up 1 1 1" "$(st state) $(st gpay) $(r15) $(ip rule | grep -c '^5015:.* to 192.0.2.10 .*uidrange 10123-10123 lookup 1028')"
+    check "up: off by default - no rule, no lookup, Play services through the tunnel" "up 0 0 0 wgs0" "$(st state) $(st gpay) $(r15) $(calls 4) $(gms 192.0.2.10)"
+    ctl set gpay 1 >/dev/null
+    check "set gpay 1: one rule for Play services' uid to the address ping resolved" "up 1 1 1" "$(st state) $(st gpay) $(r15) $(ip rule | grep -c '^5015:.* to 192.0.2.10 .*uidrange 10123-10123 lookup 1028')"
     check "Play services to the payment server: the Wi-Fi; another app to it: the tunnel" "wlan0 wgs0" "$(gms 192.0.2.10) $(app 192.0.2.10)"
     check "Play services to anything else: the tunnel" "wgs0 wgs0 wlan0" "$(gms 192.0.2.99) $(gms 1.1.1.1) $(gms 192.0.2.10)"
     check "resolved through ping bound to wgs0, logged" "1 4 -4 -c 1 -w 1 -I wgs0 payments-pa.googleapis.com 1 1" "$(calls 4) $(head -n 1 "$RUN/gp.calls") $(logn 'payments-pa.googleapis.com is 192.0.2.10') $(logn 'Play services (uid 10123)')"
@@ -1855,10 +1857,11 @@ EOF
     ctl status >/dev/null
     check "setting off: no lookup on later ticks" "6 0" "$(calls 4) $(r15)"
     check "set gpay 1: the rule again" "1 1 1 wlan0" "$(ctl set gpay 1 | kv ok) $(st gpay) $(r15) $(gms 192.0.2.11)"
-    # settings written by an older version: no GPAY line = on
+    # settings written by an older version: no GPAY line = off
     grep -v '^GPAY=' "$WGS_DATA/settings.conf" > "$RUN/settings.old"; cp "$RUN/settings.old" "$WGS_DATA/settings.conf"
     ctl status >/dev/null
-    check "settings without the key: on" "1 1" "$(st gpay) $(r15)"
+    check "settings without the key: off" "0 0" "$(st gpay) $(r15)"
+    ctl set gpay 1 >/dev/null
     # the default network changes to mobile data: the rules follow it
     ip link add rmnet7 type veth peer name rmnet7p && ip link set rmnet7p up && ip link set rmnet7 up
     ip addr add 10.67.0.2/24 dev rmnet7; ip route add default dev rmnet7 table 1037
@@ -1925,7 +1928,7 @@ EOF
     ip -6 addr del fd11::50/64 dev wlan0 2>/dev/null
     echo 1 > "$WGS_PROC6/all/disable_ipv6"
     # Play services not installed: nothing looked up, no rule
-    reset_state; : > "$RUN/gp.calls"; echo 192.0.2.10 > "$RUN/gp4"
+    reset_state; : > "$RUN/gp.calls"; echo 192.0.2.10 > "$RUN/gp4"; ctl set gpay 1 >/dev/null
     export WGS_PM="$FAKES/pm-nogms"
     ctl import wg-GP-1.conf >/dev/null; date +%s > "$STATE/fake_hs"; ctl up wg-GP-1 >/dev/null
     check "no Play services uid: no lookup, no rule, said once in the log" "up 0 0 1" "$(st state) $(calls 4) $(r15) $(logn 'Play services is not installed')"
@@ -1944,7 +1947,7 @@ EOF
     export WGS_PM="$FAKES/pm-nogms"
     ctl down >/dev/null
     # the package manager gives no answer (early boot): no rule, asked again at the next tick
-    reset_state; : > "$RUN/gp.calls"
+    reset_state; : > "$RUN/gp.calls"; ctl set gpay 1 >/dev/null
     printf '#!/bin/sh\nexit 1\n' > "$FAKES/pm-none"; chmod 755 "$FAKES/pm-none"
     export WGS_PM="$FAKES/pm-none"
     ctl import wg-GP-1.conf >/dev/null; date +%s > "$STATE/fake_hs"; ctl up wg-GP-1 >/dev/null
@@ -2035,7 +2038,7 @@ EOF
     echo 1 > "$WGS_PROC6/all/disable_ipv6"
     # an address not seen for the whole window (100 s here) while no lookup can
     # run - the tunnel down (kill switch), the screen off (Battery): its rule goes
-    reset_state; : > "$RUN/gp.calls"; echo 192.0.2.10 > "$RUN/gp4"; export WGS_PM="$FAKES/pm-gms"
+    reset_state; : > "$RUN/gp.calls"; echo 192.0.2.10 > "$RUN/gp4"; export WGS_PM="$FAKES/pm-gms"; ctl set gpay 1 >/dev/null
     ctl import wg-GP-1.conf >/dev/null; date +%s > "$STATE/fake_hs"; ctl up wg-GP-1 >/dev/null
     b="$(r15)"; now=$(cut -d. -f1 /proc/uptime)
     sed -i "s/^4 192.0.2.10 .*/4 192.0.2.10 $((now - 200))/" "$STATE/gpay"
@@ -2968,6 +2971,7 @@ if want wd_term; then
     chmod 755 "$FAKES/pm-wt" "$FAKES/ping-wt"
     conf "$WGS_DL/wg-WT-1.conf" 203.0.113.171:51820
     ctl import wg-WT-1.conf >/dev/null
+    ctl set gpay 1 >/dev/null
     date +%s > "$STATE/fake_hs"
     WGS_PM="$FAKES/pm-wt" WGS_PING="$FAKES/ping-wt" WGS_GPAY_WAIT=1 ctl up wg-WT-1 >/dev/null
     rm -f "$STATE/gpay_at" "$RUN/wt.pid"

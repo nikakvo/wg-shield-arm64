@@ -35,7 +35,7 @@ usage() {
         '  set profile battery|always  checks only with the screen on (default) / day and night' \
         '  set checks 5|30|off  ping through the tunnel every 5 s / 30 s (default) / never' \
         '  set landns 0|1      1 = while the tunnel is up, DNS to a resolver on the Wi-Fi (the router) goes to the tunnel DNS too' \
-        '  set gpay 0|1        1 = Google Pay: Play services reaches the Google payment server around the tunnel (default)' \
+        '  set gpay 0|1        1 = Google Pay: Play services reaches the Google payment server around the tunnel (default 0)' \
         '  restart             restart the watchdog and reconnect the tunnel' \
         '  notifytest          show a test notification' \
         '  log [lines|clear]   last log lines (default 40) / empty the log' \

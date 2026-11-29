@@ -192,7 +192,7 @@ ipv6_canon() {
 
 # ---- settings (KEY=value, whitelist, never sourced) ---------------------------
 settings_load() {
-    S_ACTIVE=""; S_LAST=""; S_KILLSWITCH=1; S_AUTOSWITCH=0; S_NOTIFY=1; S_PROFILE=battery; S_CHECKS=30; S_LANDNS=0; S_KS_ERROR=0; S_GPAY=1
+    S_ACTIVE=""; S_LAST=""; S_KILLSWITCH=1; S_AUTOSWITCH=0; S_NOTIFY=1; S_PROFILE=battery; S_CHECKS=30; S_LANDNS=0; S_KS_ERROR=0; S_GPAY=0
     [ -f "$CONF" ] || return 0
     # "|| [ -n ]": a last line without a line break (edited by hand) counts too
     while IFS='=' read -r k v || [ -n "$k" ]; do

@@ -248,7 +248,7 @@ exempt_uids() {
 # Google Pay: Google's payment server refuses Play services' requests that
 # come from the tunnel's exit (HTTP 403, "Request Failed"). So only Play
 # services' traffic to the addresses of payments-pa.googleapis.com goes out
-# on the default network, around the tunnel (setting GPAY=1, on by default):
+# on the default network, around the tunnel (setting GPAY=1, off by default):
 #   5015  iif lo uidrange <uid>-<uid> to <address> lookup <default net table>
 # Every other app's traffic to those addresses, and all other traffic of
 # Play services, stays in the tunnel. Rules only while the tunnel captures

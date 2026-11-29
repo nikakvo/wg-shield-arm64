@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 2.10
 
-* **Google Pay works with the tunnel on** - Google's payment server refused Play services' requests from a VPN server ("Request Failed"). Only Google Play services' connections to `payments-pa.googleapis.com` now go out directly (rule 5015); everything else stays in the tunnel. The addresses are looked up through Android's resolver and kept for 24 hours. On by default; turn it off in Settings or with `ctl.sh set gpay 0` (status key `gpay=`)
+Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fixes - by [ivangotoy](https://github.com/ivangotoy) (PR #5).
+
+* **Google Pay can work with the tunnel on (opt-in)** - Google's payment server refuses Play services' requests from a VPN server ("Request Failed" when adding a card or money). The new setting *Google Pay around the tunnel* (Settings, or `ctl.sh set gpay 1`; status key `gpay=`) lets only Google Play services' connections to `payments-pa.googleapis.com` go out directly (rule 5015); everything else stays in the tunnel. Google then sees your real address for those connections. The addresses are looked up through Android's resolver and kept for 24 hours. **Off by default** - turn it on only if Google Pay fails
 * **Google Pay: the address lookup needs no busybox `timeout`** and cannot hold the watchdog's lock for long; a round of lookups shares a 6 s deadline
 * **Google Pay: Play services installed later is found** - "not installed" is asked again every 10 minutes instead of only at boot
 * **Google Pay: IPv4 and IPv6 lookups** ask ping for the right address family; on an IPv6 tunnel over a network without IPv6, Play services' IPv6 to those addresses is refused so it takes IPv4
@@ -21,8 +23,7 @@
 * **Speed test: the log says when a host name was not looked up** because the lock was busy
 * **Speed test: a tunnel imported again on another server** drops its old result
 * **WebUI: a speed test of a big box is not reported as failed** - the page waits about a minute per tunnel, at least 5 minutes
-* README and Help: what Google Pay around the tunnel sends outside the tunnel, the speed test's DNS lookup, *Check every: Off* (Google Pay's lookup still pings), and rule 5001 in the rule tables
-* Test harness: cases for the changes above; `landns6` runs where the host cannot load netfilter extensions
+* README and Help: what Google Pay around the tunnel sends outside the tunnel, the speed test's DNS lookup, *Check every: Off* (with Google Pay around the tunnel on, its lookup still pings), and rule 5001 in the rule tables
 
 ---
 

@@ -377,7 +377,7 @@
         <label class="sw" id="sw-ld"><input type="checkbox" id="cb-ld" onchange="setOpt(this, 'landns', 'LAN DNS through the tunnel')"><i></i></label>
       </div>
       <div class="row">
-        <div class="rn"><b>Google Pay around the tunnel</b><span>On (default): Google Pay works while the tunnel is on. Google's payment server refuses payments that come from the tunnel's server, so Google Play services' connections to that server's addresses go out on your Wi-Fi or mobile data directly - by address, so another Google service of Play services on one of them goes the same way - also while the kill switch blocks. The addresses are looked up by themselves once a minute, with a ping through the tunnel per lookup (with the Battery profile only while the screen is on), also with Check every: Off. Other apps stay in the tunnel. Off: Play services goes through the tunnel too, and adding a card or money with Google Pay can fail.</span></div>
+        <div class="rn"><b>Google Pay around the tunnel</b><span>Off (default): Play services goes through the tunnel like everything else; adding a card or money with Google Pay can fail with "Request Failed". On: Google Pay works while the tunnel is on. Google's payment server refuses payments that come from the tunnel's server, so Google Play services' connections to that server's addresses go out on your Wi-Fi or mobile data directly - by address, so another Google service of Play services on one of them goes the same way - also while the kill switch blocks. The addresses are looked up by themselves once a minute, with a ping through the tunnel per lookup (with the Battery profile only while the screen is on), also with Check every: Off. Other apps stay in the tunnel. Google sees your real address for those connections - turn it on only if Google Pay fails.</span></div>
         <label class="sw" id="sw-gp"><input type="checkbox" id="cb-gp" onchange="setOpt(this, 'gpay', 'Google Pay around the tunnel')"><i></i></label>
       </div>
       <div class="row col">
@@ -960,7 +960,7 @@ function renderSettings(st) {
   if (!$('sw-nt').classList.contains('busy')) $('cb-nt').checked = st.notify !== '0';
   if (!$('sw-ld').classList.contains('busy')) $('cb-ld').checked = st.landns === '1';
   if (!$('sw-ke').classList.contains('busy')) $('cb-ke').checked = st.ks_error === '1';
-  if (!$('sw-gp').classList.contains('busy')) $('cb-gp').checked = st.gpay !== '0';
+  if (!$('sw-gp').classList.contains('busy')) $('cb-gp').checked = st.gpay === '1';
   const prof = st.profile === 'always' ? 'always' : 'battery';
   document.querySelectorAll('#prof-seg button').forEach(b => b.classList.toggle('on', b.dataset.p === prof));
   const chk = st.checks === '5' || st.checks === 'off' ? st.checks : '30';
@@ -1144,7 +1144,7 @@ const PROFILE_NOTE = {
 const CHECKS_NOTE = {
   '5': 'A ping through the tunnel every 5 s (720 an hour, about 200 KB). A dead tunnel is found in about 10 seconds.',
   '30': 'A ping through the tunnel every 30 s (120 an hour, about 35 KB). A dead tunnel is found in about 40 seconds. Default.',
-  off: 'No pings at all to check the tunnel (Google Pay around the tunnel still pings once a minute to look its server up). Only WireGuard itself watches the tunnel: a dead one is found within 3 minutes. The self-healing and the notification still work, just later.',
+  off: 'No pings at all to check the tunnel (with Google Pay around the tunnel on, its lookup still pings once a minute). Only WireGuard itself watches the tunnel: a dead one is found within 3 minutes. The self-healing and the notification still work, just later.',
 };
 async function setChecks(sel) {
   const v = sel.value; sel.disabled = true;

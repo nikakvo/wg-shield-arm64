@@ -2,7 +2,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/ARM64-only-7dd3fc?style=flat-square" />
-  <img src="https://img.shields.io/badge/v2.9.4-blue?style=flat-square" />
+  <img src="https://img.shields.io/badge/v2.10-blue?style=flat-square" />
   <img src="https://img.shields.io/badge/SukiSU%20%2F%20KernelSU%20%2F%20Magisk-compatible-brightgreen?style=flat-square" />
   <img src="https://img.shields.io/badge/WireGuard%20%2B%20AmneziaWG-kernel-7dd3fc?style=flat-square" />
   <img src="https://img.shields.io/badge/WebUI-built%20in-7dd3fc?style=flat-square" />
@@ -39,7 +39,7 @@ Android sees no VPN - no key icon, no `VpnService`, nothing an app can detect or
 - **Self-healing** - the tunnel is pinged through itself every 30 s (or 5 s); no answer = noticed within about 40 s (10 s with 5 s), not after WireGuard's 3 minutes. It is restarted twice at once, and with **Auto-switch** on, your other tunnels are tried - the same country first (`wg-BG-14` → other BG tunnels), then any other, never one on a server address that already failed, the fastest by the last speed test first. The kill switch holds the whole time
 - **One notification** when the tunnel could not be fixed (or after a switch to another tunnel), saying what was tried - you learn you have no internet without opening the manager
 - **Checks profile: Battery or Always** - Battery (default) checks only while the screen is on and checks at once when it comes on; Always checks day and night (hotspot devices, background apps)
-- **Check every: 5 s, 30 s or Off** - how often the tunnel is pinged (30 s by default); Off sends no check pings and leaves it to WireGuard's 3-minute rule (Google Pay's address lookup still pings, see below)
+- **Check every: 5 s, 30 s or Off** - how often the tunnel is pinged (30 s by default); Off sends no check pings and leaves it to WireGuard's 3-minute rule (with Google Pay around the tunnel on, its address lookup still pings, see below)
 - **Restart WG Shield** - one button (or `ctl.sh restart`) restarts the watchdog and rebuilds the tunnel when something looks stuck, without a reboot; the kill switch holds meanwhile
 - **Your choice is not a failure** - turn the tunnel off or pause it (15 min / 1 h / 4 h) and the phone simply uses your connection
 - **IPv4 and IPv6** - a tunnel with an IPv6 address and `::/0` carries IPv6 too; one without blocks IPv6 while it is on, so nothing goes around it
@@ -48,7 +48,7 @@ Android sees no VPN - no key icon, no `VpnService`, nothing an app can detect or
 - **Host-name endpoints** - a home server on dynamic DNS works; the name is looked up again if the tunnel stops answering
 - **IPv6 endpoints** - a server address written as `[2001:db8::1]:51820` works on a network that has IPv6
 - **LAN DNS through the tunnel** (opt-in) - while the tunnel is up, lookups sent to a resolver on your Wi-Fi (the router) go to the tunnel's DNS too, so the router does not see them
-- **Google Pay works with the tunnel on** (Settings, on by default; `ctl.sh set gpay 0`) - Google's payment server refuses payments that come from a VPN server, so Google Play services' connections to that server's addresses (`payments-pa.googleapis.com`) go out on your Wi-Fi or mobile data directly (rule 5015) - by address, so a connection of Play services to another Google service on one of those addresses (Google may serve several from them) goes the same way. Other apps, and the rest of what Play services sends, stay in the tunnel. The rule stays while the kill switch blocks, for the addresses seen in the last 24 hours. The addresses are looked up by themselves through Android's own resolver, with a ping through the tunnel per lookup (IPv4, and IPv6 when the network or the tunnel has it): when the tunnel comes up, when the network changes and once a minute (with the Battery profile only while the screen is on; also with *Check every: Off*). When the tunnel carries IPv6 and the network has none, Play services' IPv6 to those addresses is refused instead, so it takes IPv4
+- **Google Pay works with the tunnel on** (opt-in: Settings, or `ctl.sh set gpay 1`; off by default) - Google's payment server refuses payments that come from a VPN server, so Google Play services' connections to that server's addresses (`payments-pa.googleapis.com`) go out on your Wi-Fi or mobile data directly (rule 5015) - by address, so a connection of Play services to another Google service on one of those addresses (Google may serve several from them) goes the same way. Other apps, and the rest of what Play services sends, stay in the tunnel. The rule stays while the kill switch blocks, for the addresses seen in the last 24 hours. The addresses are looked up by themselves through Android's own resolver, with a ping through the tunnel per lookup (IPv4, and IPv6 when the network or the tunnel has it): when the tunnel comes up, when the network changes and once a minute (with the Battery profile only while the screen is on; also with *Check every: Off*). When the tunnel carries IPv6 and the network has none, Play services' IPv6 to those addresses is refused instead, so it takes IPv4
 - **Steps aside for VPN apps** - connect WireGuard, Proton VPN or v2rayNG and WG Shield pauses itself, until that VPN disconnects
 - **Local stays local** - your Wi-Fi LAN (router, printer, SSH from a laptop) and hotspot devices are reached directly
 - **Private keys stay private** - stored root-only, never shown in the WebUI, the log, the status or the report (the same for AmneziaWG's `HeaderProtectionKey`)
@@ -245,7 +245,7 @@ su -c '/system/bin/sh /data/adb/modules/wg-shield/ctl.sh set checks 5|30|off'
 su -c '/system/bin/sh /data/adb/modules/wg-shield/ctl.sh set autoswitch 0|1'
 su -c '/system/bin/sh /data/adb/modules/wg-shield/ctl.sh set notify 0|1'
 su -c '/system/bin/sh /data/adb/modules/wg-shield/ctl.sh set landns 0|1'   # LAN DNS through the tunnel
-su -c '/system/bin/sh /data/adb/modules/wg-shield/ctl.sh set gpay 0|1'   # Google Pay around the tunnel (on by default)
+su -c '/system/bin/sh /data/adb/modules/wg-shield/ctl.sh set gpay 0|1'   # Google Pay around the tunnel (off by default)
 su -c '/system/bin/sh /data/adb/modules/wg-shield/ctl.sh notifytest'   # how the notification looks
 su -c '/system/bin/sh /data/adb/modules/wg-shield/ctl.sh restart'   # watchdog + tunnel again
 su -c '/system/bin/sh /data/adb/modules/wg-shield/ctl.sh remove <name>'
