@@ -188,16 +188,29 @@ live_check() {
         [ $(( _now - _last )) -ge "$_iv" ] || return 0
     fi
     echo "$_now" > "$STATE/live_probe_at"
+    # the tunnel load the ping leaves through ($STATE/loaded: name and the
+    # file's checksum). No lock is held here: a tick of ctl.sh (the WebUI
+    # polls) can load another tunnel, or the file imported again, while the
+    # ping runs - its answer, or none, is then not the one now loaded
+    _ld=$(cat "$STATE/loaded" 2>/dev/null)
     if probe_once || { [ "$_st" = up ] && tun_pingable "$_tn" && probe_once; }; then
+        [ "$(cat "$STATE/loaded" 2>/dev/null)" = "$_ld" ] || { unset _ld; return 0; }
         mono_cs > "$STATE/alive_at"
-        tun_pingable "$_tn" || echo "$_tn" >> "$STATE/pingable"
+        # "answered a ping" stays with the name: only for the file that is
+        # loaded - one imported again and not loaded yet is another server,
+        # the old one answered (tun_import_one dropped the name)
+        tun_pingable "$_tn" || { [ "$_ld" = "$_tn $(cksum < "$(tun_file "$_tn")" 2>/dev/null | awk '{ print $1 }')" ] && echo "$_tn" >> "$STATE/pingable"; }
+        unset _ld
         if [ -f "$STATE/dead_at" ]; then rm -f "$STATE/dead_at"; return 1; fi
         # the tunnel answers: does its DNS server? (several servers in the DNS line)
         dns_fo_check "$_dn" && return 1
         return 0
     fi
-    [ "$_st" = up ] || return 0
-    tun_pingable "$_tn" || return 0   # never answered a ping: cannot tell
+    [ "$_st" = up ] || { unset _ld; return 0; }
+    tun_pingable "$_tn" || { unset _ld; return 0; }   # never answered a ping: cannot tell
+    # loaded anew while the ping ran (its live_reset): no "no answer" for it
+    [ "$(cat "$STATE/loaded" 2>/dev/null)" = "$_ld" ] || { unset _ld; return 0; }
+    unset _ld
     _a=$(cat "$STATE/alive_at" 2>/dev/null || echo -1)
     _d=$(cat "$STATE/dead_at" 2>/dev/null || echo -1)
     if [ "$_d" -le "$_a" ] 2>/dev/null; then

@@ -233,9 +233,14 @@ exempt_uids() {
     # the package manager answers only once Android has started: until then
     # (early boot) NetworkStack alone, and ask again at the next tick
     if [ ! -f "$_f" ] && [ "$("$GETPROP" sys.boot_completed 2>/dev/null)" = 1 ]; then
-        _p=$("$PM" list packages -U 2>/dev/null)
+        # system packages only (-s): any app may put "captiveportal" in its
+        # name, and its uid would get rule 5014 around the tunnel
+        _p=$("$PM" list packages -U -s 2>/dev/null)
         if [ -n "$_p" ]; then
-            _u=$(echo "$_p" | grep -i captiveportal | sed -n 's/.*uid:\([0-9][0-9]*\).*/\1/p' | sort -un | tr '\n' ' ')
+            # pm lists the uid of every user the app is in ("uid:10050,1010050"):
+            # the login page opens in the user in front (a second user, a
+            # second space), as that user's uid
+            _u=$(echo "$_p" | grep -i captiveportal | sed -n 's/.*uid:\([0-9][0-9,]*\).*/\1/p' | tr ',' '\n' | grep . | sort -un | tr '\n' ' ')
             echo "$NETSTACK_UID $_u" > "$_f.tmp.$$" && mv -f "$_f.tmp.$$" "$_f"
             [ ! -e "$_f.tmp.$$" ] || rm -f "$_f.tmp.$$"
             wlog INFO "kept on their own network: Android's network check (uid $NETSTACK_UID)${_u:+, captive portal login (uid ${_u% })}"
@@ -298,7 +303,9 @@ gpay_uid() {
     if { [ ! -f "$_f" ] || [ -n "$_o" ]; } && [ "$("$GETPROP" sys.boot_completed 2>/dev/null)" = 1 ]; then
         _p=$("$PM" list packages -U 2>/dev/null)
         if [ -n "$_p" ]; then
-            _u=$(echo "$_p" | awk -v p="package:$GPAY_PKG" '$1 == p { for (i = 2; i <= NF; i++) if ($i ~ /^uid:[0-9]/) { u = substr($i, 5); sub(/[^0-9].*/, "", u); print u; exit } }')
+            # every user's uid ("uid:10123,1010123"): Play services of a second
+            # user or second space asks the payment server as its own uid
+            _u=$(echo "$_p" | awk -v p="package:$GPAY_PKG" '$1 == p { for (i = 2; i <= NF; i++) if ($i ~ /^uid:[0-9]/) { u = substr($i, 5); sub(/[^0-9,].*/, "", u); gsub(/,+/, " ", u); sub(/^ +/, "", u); sub(/ +$/, "", u); print u; exit } }')
             echo "$_u" > "$_f.tmp.$$" && mv -f "$_f.tmp.$$" "$_f"
             [ ! -e "$_f.tmp.$$" ] || rm -f "$_f.tmp.$$"
             if [ -n "$_u" ]; then wlog INFO "Google Pay: Play services (uid $_u) reaches $GPAY_HOST around the tunnel"
@@ -382,11 +389,14 @@ gpay_rules() {
     # only the addresses seen in the last GPAY_KEEP s: gpay_refresh drops the
     # older ones from the file only when it looks up, and nothing is looked
     # up while the tunnel is not up or the screen is off (Battery)
-    GPAY_W=$(awk -v u="$_gu" -v t="$DEFN" -v s="$_g6" -v n="$(mono_now)" -v k="$GPAY_KEEP" '
+    # one rule per uid (gpay_uid: one per user Play services is in)
+    GPAY_W=$(awk -v ul="$_gu" -v t="$DEFN" -v s="$_g6" -v n="$(mono_now)" -v k="$GPAY_KEEP" '
+        BEGIN { nu = split(ul, U, " ") }
         NF != 3 || $3 < n - k { next }
-        $1 == 4 { print "-4 rule add pref 5015 iif lo uidrange " u "-" u " to " $2 "/32 lookup " t }
-        $1 == 6 && s == 1 { print "-6 rule add pref 5015 iif lo uidrange " u "-" u " to " $2 "/128 lookup " t }
-        $1 == 6 && s == 2 { print "-6 rule add pref 5015 iif lo uidrange " u "-" u " to " $2 "/128 unreachable" }' "$STATE/gpay" 2>/dev/null)
+        { for (i = 1; i <= nu; i++) { u = U[i]
+            if ($1 == 4) print "-4 rule add pref 5015 iif lo uidrange " u "-" u " to " $2 "/32 lookup " t
+            if ($1 == 6 && s == 1) print "-6 rule add pref 5015 iif lo uidrange " u "-" u " to " $2 "/128 lookup " t
+            if ($1 == 6 && s == 2) print "-6 rule add pref 5015 iif lo uidrange " u "-" u " to " $2 "/128 unreachable" } }' "$STATE/gpay" 2>/dev/null)
     unset _gu _g6
 }
 
@@ -617,7 +627,9 @@ resolve_host() {
             /^Name:/ { n = 1; next }
             n { for (i = 1; i <= NF; i++) { f = $i; sub(/:53$/, "", f)
                 if (f ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { print f; exit } } }')
-        [ -n "$a" ] && { echo "$a"; unset _rs _rn _rt _rr; return 0; }
+        # a dotted token that is no address (a CNAME to 999.999.999.999 in an
+        # A reply) would become the endpoint of rule 5000 and setconf
+        ipv4_ok "$a" && { echo "$a"; unset _rs _rn _rt _rr; return 0; }
     done
     unset _rs _rn _rt _rr
     return 1
@@ -1382,12 +1394,21 @@ wgs_tick() {
             ST_TYPE=$T_TYPE
             st_endpoint
             ST_EPHOST=""; [ -n "$T_EPHOST" ] && ST_EPHOST=$T_EP
-            [ "$ST_STATE" = up ] && gpay_refresh
             capture=1
             [ "$S_KILLSWITCH" = 0 ] && [ "$ST_STATE" != up ] && capture=0
             nets_classify; ST_NETS=$NETS_ST
             [ "$capture" = 1 ] || EXTRA=""
             rules_sync "$capture" || return 2
+            # Google Pay's lookups (up to GPAY_WAIT s) only after the routing
+            # follows the new network: before, the tunnel's endpoint rule
+            # still pointed at the old network, the lookups hung for the whole
+            # deadline and the tunnel stayed dead that long after Wi-Fi went
+            # (Android's Private DNS check of mobile data failed in that gap).
+            # Their rules (5015) follow in a second, cheap rules_sync.
+            if [ "$ST_STATE" = up ]; then
+                gpay_refresh
+                rules_sync "$capture" || return 2
+            fi
             shutting_down && return 2
             dns_ensure "$capture"
             wg_transfer
