@@ -172,12 +172,12 @@ route_of() {
 conf() {  # conf FILE ENDPOINT
     cat > "$1" <<EOF
 [Interface]
-PrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=
+PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
 Address = 10.2.0.2/32
 DNS = 10.2.0.1
 
 [Peer]
-PublicKey = xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=
+PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
 AllowedIPs = 0.0.0.0/0
 Endpoint = $2
 EOF
@@ -300,7 +300,7 @@ if want zipslip; then
         python3 -I - "$WGS_DL/evil.zip" "$RUN/inner.conf" <<'EOF'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z:
-    z.write(sys.argv[2], "../../../../escaped.conf")
+    z.write(sys.argv[2], "../../../escaped.conf")
     z.write(sys.argv[2], "a/../../../../mid.conf")
 EOF
         ctl import evil.zip >/dev/null 2>&1
@@ -311,7 +311,7 @@ EOF
 fi
 
 if want zipnames; then
-    echo "zipnames: zip entries with spaces are imported and restored"
+    echo "zipnames: zip entries with spaces are imported and restored, entries with the same name are not imported twice"
     reset_state
     if command -v python3 >/dev/null; then
         conf "$RUN/inner.conf" 203.0.113.16:51820
@@ -329,6 +329,30 @@ EOF
         out=$(ctl restore 2>&1)
         check "restore: both entries imported" 2 "$(echo "$out" | kv imported)"
         rm -f "$WGS_BACKUP_ROOT/wg-shield-backup.zip" "$WGS_DL/spaces.zip"
+        # entries that come out with the same tunnel name (characters made "_",
+        # a folder, the 40-character cut): one of each pair is imported, the
+        # other skipped with the reason; a tunnel there before is replaced
+        ctl removeall >/dev/null
+        conf "$WGS_DL/a_b.conf" 203.0.113.120:51820
+        ctl import a_b.conf >/dev/null
+        conf "$RUN/c1.conf" 203.0.113.121:51820; conf "$RUN/c2.conf" 203.0.113.122:51820
+        python3 -I - "$WGS_DL/same.zip" "$RUN/c1.conf" "$RUN/c2.conf" <<'EOF2'
+import sys, zipfile
+l = "L" * 40
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    for a, b in (("a+b.conf", "a=b.conf"), (l + "x.conf", l + "y.conf"), ("x/BG.conf", "y/BG.conf")):
+        z.write(sys.argv[2], a); z.write(sys.argv[3], b)
+EOF2
+        out=$(ctl import same.zip 2>&1)
+        check "same name: one of each pair imported, the other skipped" "3 3" "$(echo "$out" | kv imported) $(echo "$out" | kv skipped)"
+        check "same name: the reason for each skipped one" 3 "$(echo "$out" | grep -c '^skipped=.* reason=another file of this import is imported as ')"
+        check "same name: the tunnel there before replaced, by one of the pair" "1 yes" "$(echo "$out" | grep -c '^replaced=a_b ') $(grep -qE '^Endpoint = 203\.0\.113\.12[12]:' "$WGS_DATA/tunnels/a_b.conf" && echo yes || echo no)"
+        check "same name: three tunnels, no other file" "BG LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL a_b" "$(ctl list | sed -n 's/^tunnel=\([^ ]*\) .*/\1/p' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+        ctl removeall >/dev/null
+        cp "$WGS_DL/same.zip" "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
+        out=$(ctl restore 2>&1)
+        check "same name, restore: one of each pair imported, the other skipped" "3 3" "$(echo "$out" | kv imported) $(echo "$out" | kv skipped)"
+        rm -f "$WGS_BACKUP_ROOT/wg-shield-backup.zip" "$WGS_DL/same.zip" "$WGS_DL/a_b.conf" "$RUN/c1.conf" "$RUN/c2.conf"
     else
         echo "  skip (python3 missing)"
     fi
@@ -394,6 +418,30 @@ if want backup; then
     out=$(ctl restore)
     check "restore imported" 2 "$(echo "$out" | kv imported)"
     check "restore favorites" 1 "$(echo "$out" | kv favorites)"
+    check "restore: one log line with the counts, every log line dated" "1 0" "$(grep -c '\] ctl: restore from .* - 2 imported, 0 skipped$' "$WGS_DATA/logs/wg-shield.log") $(grep -cvE '^([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}|boot \+[0-9]+s) \[' "$WGS_DATA/logs/wg-shield.log")"
+    # the backup folder is shared storage (apps with all-files access write
+    # there): a list file there that an app rewrites while the backup runs
+    # must not reach root's shell arithmetic. The stand-in busybox appends a
+    # line to every .list file in the backup folder on each gzip call.
+    cat > "$FAKES/bb-listtamper" <<'EOF'
+#!/bin/sh
+a=$1; shift
+if [ "$a" = gzip ]; then
+    for f in "$WGS_BACKUP_ROOT"/.*.list; do
+        [ -f "$f" ] && printf '%s\n' 'evil.conf|xxxx|a[$(touch${IFS}$S1_RUN/s1-pwned)]|0' >> "$f"
+    done
+fi
+[ -n "$S1_REALBB" ] && exec "$S1_REALBB" "$a" "$@"
+exec "$a" "$@"
+EOF
+    chmod 755 "$FAKES/bb-listtamper"
+    rm -f "$RUN/s1-pwned" "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
+    out=$(S1_RUN="$RUN" S1_REALBB="${WGS_TEST_BB:-}" WGS_BB="$FAKES/bb-listtamper" ctl backup 2>&1)
+    check "backup, list tampered in shared storage: no command from it ran" no "$([ -e "$RUN/s1-pwned" ] && echo yes || echo no)"
+    check "backup, list tampered in shared storage: backed up" 2 "$(echo "$out" | kv backed_up)"
+    check "backup, list tampered in shared storage: zip entries" "backup-info.txt favorites.txt wg-BG-2.conf wg-BG-3.conf" "$(unzip -Z1 "$WGS_BACKUP_ROOT/wg-shield-backup.zip" 2>/dev/null | sort | tr '\n' ' ' | sed 's/ $//')"
+    check "backup, list tampered in shared storage: no list file left there" 0 "$(find "$WGS_BACKUP_ROOT" -name '*.list' | wc -l)"
+    rm -f "$RUN/s1-pwned" "$FAKES/bb-listtamper"
 fi
 
 # tick until the status key has the value (at most N ticks, 1.1 s apart)
@@ -438,6 +486,24 @@ if want heal; then
     check "state down" down "$(st state)"
     check "kill switch keeps traffic in the dead tunnel" wgs0 "$(route_of)"
     check "failure notified once" 1 "$(grep -c 'notification: wg-NL-1 does not answer' "$WGS_DATA/logs/wg-shield.log")"
+fi
+
+if want heal_removed; then
+    echo "heal_removed: the tunnel a recovery switched away from is deleted"
+    reset_state
+    conf "$WGS_DL/wg-BG-1.conf" 203.0.113.21:51820
+    conf "$WGS_DL/wg-BG-3.conf" 203.0.113.22:51820
+    for n in wg-BG-1 wg-BG-3; do ctl import "$n.conf" >/dev/null; done
+    ctl set autoswitch 1 >/dev/null
+    date +%s > "$STATE/fake_hs"
+    ctl up wg-BG-1 >/dev/null
+    echo $(( $(date +%s) - 300 )) > "$STATE/fake_hs"
+    tick_until recover "switch wg-BG-3" 10; check "switched to the other tunnel" "switch wg-BG-3" "$(st recover)"
+    ctl remove wg-BG-1 >/dev/null
+    tick_until recover failed 14; ctl status >/dev/null
+    check "the deleted tunnel is not taken up again" wg-BG-3 "$(setting ACTIVE)"
+    check "state down, not an error" down "$(st state)"
+    check "kill switch still holds" wgs0 "$(route_of)"
 fi
 
 if want pause; then
@@ -501,6 +567,55 @@ if want networks; then
     ctl status >/dev/null
     check "its rules go with it" 0 "$(ip rule | grep -c 'fwmark 0x65/0xffff')"
     sed -i '/^101 /d' "$RUN/networks"
+fi
+
+if want exempt_system; then
+    echo "exempt_system: only a system package is taken for the login page's exemption (5014)"
+    reset_state
+    # pm with -s lists the system packages only; an app anyone can install
+    # may carry "captiveportal" in its name (made-up uid 10999)
+    cat > "$FAKES/pm-3p" <<'EOF'
+#!/bin/sh
+echo "package:com.android.captiveportallogin uid:10050"
+case " $* " in *" -s "*) ;; *) echo "package:com.example.captiveportal uid:10999" ;; esac
+EOF
+    chmod 755 "$FAKES/pm-3p"
+    conf "$WGS_DL/wg-EX-1.conf" 203.0.113.42:51820
+    ctl import wg-EX-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"
+    WGS_PM="$FAKES/pm-3p" ctl up wg-EX-1 >/dev/null
+    check "exempt uids: Android's check and the system login app, not the installed app" "1073 10050" "$(sed 's/ *$//' "$STATE/exempt_uids")"
+    check "no 5014 rule for the installed app's uid" "0 2" "$(grep -c 'uidrange 10999-10999' "$STATE/rules.want") $(grep -c 'uidrange 10050-10050' "$STATE/rules.want")"
+    if [ "${WGS_UIDS:-}" = 1 ]; then
+        ex_dev() { ip route get 1.1.1.1 mark 0x10064 uid "$1" 2>&1 | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n1; }
+        check "the installed app's traffic on Wi-Fi goes into the tunnel, the login app's stays on Wi-Fi" "wgs0 wlan0" "$(ex_dev 10999) $(ex_dev 10050)"
+    else
+        echo "  skip uid routes (no subuid range: unshare --map-auto failed)"
+    fi
+    ctl down >/dev/null
+fi
+
+if want exempt_users; then
+    echo "exempt_users: the login app's uid in every user pm lists gets rule 5014"
+    reset_state
+    # pm lists one uid per user the app is in, joined by "," (a second user's
+    # is 10*100000 + 10050 on a phone; the harness namespace maps uids up to
+    # 65536 only, so a made-up 60050 stands for it)
+    printf '#!/bin/sh\necho "package:com.android.captiveportallogin uid:10050,60050"\n' > "$FAKES/pm-mu"
+    chmod 755 "$FAKES/pm-mu"
+    conf "$WGS_DL/wg-EU-1.conf" 203.0.113.43:51820
+    ctl import wg-EU-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"
+    WGS_PM="$FAKES/pm-mu" ctl up wg-EU-1 >/dev/null
+    check "exempt uids: the login app in both users" "1073 10050 60050" "$(sed 's/ *$//' "$STATE/exempt_uids")"
+    check "a 5014 rule per user, both families" "2 2" "$(grep -c 'uidrange 10050-10050' "$STATE/rules.want") $(grep -c 'uidrange 60050-60050' "$STATE/rules.want")"
+    if [ "${WGS_UIDS:-}" = 1 ]; then
+        eu_dev() { ip route get 1.1.1.1 mark 0x10064 uid "$1" 2>&1 | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n1; }
+        check "the second user's login app stays on Wi-Fi, another app goes into the tunnel" "wlan0 wgs0" "$(eu_dev 60050) $(eu_dev 60051)"
+    else
+        echo "  skip uid routes (no subuid range: unshare --map-auto failed)"
+    fi
+    ctl down >/dev/null
 fi
 
 if want watchdog; then
@@ -1221,6 +1336,13 @@ if want dns6; then
     SN6="-A wgs_dnss -o wgs0 -d fd00::53 -p udp --dport 53 ! -s fd00::2 -j SNAT --to-source fd00::2"
     reset_state; rm -rf "$WGS_IPT_DIR"
     echo 0 > "$WGS_PROC6/all/disable_ipv6"; mkdir -p "$WGS_PROC6/wgs0"; echo 0 > "$WGS_PROC6/wgs0/disable_ipv6"
+    # a Wi-Fi with IPv6, netd's IPv6 rules as for IPv4: what the module's
+    # rules do not stop goes out on it
+    ip -6 addr add fd11::50/64 dev wlan0 nodad 2>/dev/null
+    ip -6 route add default via fd11::1 dev wlan0 table 1028 2>/dev/null
+    ip -6 rule add pref 16000 fwmark 0x10064/0x1ffff iif lo lookup 1028
+    ip -6 rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+    ip -6 rule add pref 32000 unreachable
     conf "$WGS_DL/wg-CH-6.conf" 203.0.113.66:51820
     sed -i 's#^Address = .*#Address = 10.2.0.2/32, fd00::2/128#; s#^AllowedIPs = .*#AllowedIPs = 0.0.0.0/0, ::/0#; s#^DNS = .*#DNS = 10.2.0.1, fd00::53#' "$WGS_DL/wg-CH-6.conf"
     ctl import wg-CH-6.conf >/dev/null
@@ -1280,6 +1402,9 @@ except OSError:
     else
         echo "  skip real ip6tables (no usable ip6tables nat/mangle or python3)"
     fi
+    ip -6 rule del pref 32000 unreachable; ip -6 rule del pref 31000; ip -6 rule del pref 16000
+    ip -6 route del default via fd11::1 dev wlan0 table 1028 2>/dev/null
+    ip -6 addr del fd11::50/64 dev wlan0 2>/dev/null
     echo 1 > "$WGS_PROC6/all/disable_ipv6"
     export WGS_IP="$REALIP"
 fi
@@ -1337,6 +1462,7 @@ EOF
     ctl set ks_error 1 >/dev/null
     rm -rf "$WGS_IPT_DIR"; : > "$RUN/kill.iptables"
     WGS_IPT="$FAKES/iptables-k" ctl up wg-KD-4 >/dev/null 2>&1
+    check "IPv4: the first set-up killed" no "$([ -f "$RUN/kill.iptables" ] && echo yes || echo no)"
     rm -f "$WGS_DATA/tunnels/wg-KD-4.conf"
     ctl status >/dev/null
     check "IPv4, kill switch on error: blocked, nothing of ours left in iptables" "error blocked 0" "$(st state) $(route_of) $(nat | grep -c -- 'wgs_dns')"
@@ -1421,7 +1547,7 @@ if want webui; then
             sed -n '/<script>/,/<\/script>/p' "$pg" | sed '1d;$d' > "$RUN/webui/$b.js"
             check "$b.html: page script parses (node --check)" 0 "$(node --check "$RUN/webui/$b.js" >/dev/null 2>&1; echo $?)"
         done
-        check "no inline handler interpolates a value (every page)" 0 "$(cat "$REPO"/webroot/*.html | grep -cE "on[a-z]+[[:space:]]*=[[:space:]]*[\"'][^\"']*[$][{]")"
+        check "no inline handler interpolates a value (every page)" 0 "$(cat "$REPO"/webroot/*.html | grep -cE "on[a-z]+[[:space:]]*=[[:space:]]*(\"[^\"]*|'[^']*)?[$][{]")"
         node "$REPO/tests/webui_rows.js" "$REPO/webroot/index.html" > "$RUN/webui/rows.txt" 2>&1
         while IFS= read -r l; do
             case "$l" in
@@ -1483,6 +1609,19 @@ EOF
         WGS_IP="$FAKES/ip-no$v" WGS_BB="$FAKES/bb" ctl up wg-HO-1 >/dev/null
         check "ip without $v in rules: looked up, $( [ "$v" = dport ] && echo 'uid only' || echo 'as before')" "up $( [ "$v" = dport ] && echo 'from all to 1.1.1.1 iif lo uidrange 0-0 lookup 1028' || echo 'from all to 1.1.1.1 iif lo lookup 1028')" "$(st state) $(sed -n 1p "$RL" | cut -d'|' -f2)"
     done
+    # an answer whose first dotted token after "Name:" is no address (busybox
+    # 1.35 prints an A reply that holds an AAAA record and a CNAME to a name of
+    # four number labels like this): no lookup result, the tunnel waits
+    ctl down >/dev/null
+    cat > "$FAKES/bb-mix" <<'EOF'
+#!/bin/sh
+case "$1" in timeout) shift 2; exec "$@" ;; esac
+printf 'Server:\t\t%s\nAddress:\t%s:53\n\nNon-authoritative answer:\nName:\t%s\nAddress: 2001:db8::14\n%s\tcanonical name = 999.999.999.999\n' "$3" "$3" "$2" "$2"
+EOF
+    chmod 755 "$FAKES/bb-mix"
+    date +%s > "$STATE/fake_hs"
+    WGS_BB="$FAKES/bb-mix" ctl up wg-HO-1 >/dev/null
+    check "an answer without an IPv4 address (999.999.999.999 after Name:): not taken as the server" "handshaking resolving endpoint=" "$(st state) $(st reason) endpoint=$(st endpoint)"
     ctl down >/dev/null
 fi
 
@@ -2062,6 +2201,13 @@ if want endpoint6; then
     echo 0 > "$WGS_PROC6/all/disable_ipv6"           # the phone has IPv6
     ip -6 addr add fd11::50/64 dev wlan0 nodad 2>/dev/null
     ip -6 route add default via fd11::1 dev wlan0 table 1028 2>/dev/null
+    # netd's IPv6 rules as for IPv4: what the module's rules do not stop goes out.
+    # The network's own prefix in its table too, as netd keeps it: with rule
+    # 32000 the default route can only be added back through it
+    ip -6 route add fd11::/64 dev wlan0 table 1028 2>/dev/null
+    ip -6 rule add pref 16000 fwmark 0x10064/0x1ffff iif lo lookup 1028
+    ip -6 rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+    ip -6 rule add pref 32000 unreachable
     e4() { ip rule | awk '$1 == "5000:" { for (i = 1; i < NF; i++) if ($i == "to") printf "%s ", $(i + 1) }' | sed 's/ $//'; }
     e6() { ip -6 rule | awk '$1 == "5000:" { for (i = 1; i < NF; i++) if ($i == "to") printf "%s ", $(i + 1) }' | sed 's/ $//'; }
     # ip that notes, at the moments wgs0 (or the speed test's wgt0) would send
@@ -2080,14 +2226,14 @@ EOF
     canon() { $TSH -c '. "$WGS_MODDIR/sh/common.sh"; ipv6_canon "$1"' sh "$1"; }
     # the address as written -> as the kernel's ip lists it
     bad=""
-    for a in 2001:db8::1 2001:0DB8:0000:0000:0000:0000:0000:0001 2001:db8:0:0:1:0:0:1 2001:db8:0:1:0:0:0:1 2001:0:0:1:0:0:0:1 2001:db8:1:0:0:1:0:0 FE80::0:1 2001:db8:0:0:0:0:0:0 2001:db8:0:1:1:1:1:1 2001:0db8:85a3:0000:0000:8a2e:0370:7334 1:0:0:2:0:0:0:3 1:0:0:0:2:0:0:3 64:ff9b::102:304 1:2:3:4:5:6:7:: 2A00:1450:4001:81B::200E; do
+    for a in 2001:db8::1 2001:0DB8:0000:0000:0000:0000:0000:0001 2001:db8:0:0:1:0:0:1 2001:db8:0:1:0:0:0:1 2001:db8:0:0:1:0:0:0 2001:db8:1:0:0:1:0:0 FE80::0:1 2001:db8:0:0:0:0:0:0 2001:db8:0:1:1:1:1:1 2001:0db8:85a3:0000:0000:8a2e:0370:7334 1:0:0:2:0:0:0:3 1:0:0:0:2:0:0:3 64:ff9b::c000:221 1:2:3:4:5:6:7:: 2001:DB8:4001:81B::200E; do
         ip -6 rule add pref 4999 iif lo to "$a/128" lookup 1028 2>/dev/null
         k=$(ip -6 rule | awk '$1 == "4999:" { for (i = 1; i < NF; i++) if ($i == "to") print $(i + 1) }')
         ip -6 rule del pref 4999 2>/dev/null
         [ -n "$k" ] && [ "$(canon "$a")" = "$k" ] || bad="$bad $a($(canon "$a")/$k)"
     done
     check "an IPv6 address is brought into the form ip lists it in (15 spellings)" "" "$bad"
-    for ep in '[2001:db8::1%wlan0]:51820' '[2001:db8::1]' '[2001:db8::1]:0' '[2001:db8:::1]:51820' '[2001:db8::1::2]:51820' '[::1]:51820' '[::]:51820' '[::ffff:1.2.3.4]:51820' '[::ffff:102:304]:51820' '[1:2:3:4:5:6:7:8:9]:51820' '[1:2:3:4:5:6:7]:51820' '[12345::1]:51820' '[2001:db8::g]:51820' '[203.0.113.1]:51820' '[]:51820' '[2001:db8::1:51820' '2001:db8::1:51820' '[:2001:db8::1]:51820' '[2001:db8::1:]:51820'; do
+    for ep in '[2001:db8::1%wlan0]:51820' '[2001:db8::1]' '[2001:db8::1]:0' '[2001:db8:::1]:51820' '[2001:db8::1::2]:51820' '[::1]:51820' '[::]:51820' '[::ffff:192.0.2.33]:51820' '[::ffff:c000:221]:51820' '[1:2:3:4:5:6:7:8:9]:51820' '[1:2:3:4:5:6:7]:51820' '[12345::1]:51820' '[2001:db8::g]:51820' '[203.0.113.1]:51820' '[]:51820' '[2001:db8::1:51820' '2001:db8::1:51820' '[:2001:db8::1]:51820' '[2001:db8::1:]:51820'; do
         conf "$WGS_DL/bad6.conf" "$ep"
         check "endpoint $ep refused" 0 "$(ctl import bad6.conf | kv imported)"
     done
@@ -2138,7 +2284,9 @@ EOF
     ctl down >/dev/null
     check "down: no rule of ours left in either family" "0 0" "$(ip rule | grep -c '^50[0-9][0-9]:') $(ip -6 rule | grep -c '^50[0-9][0-9]:')"
     # (with the tunnel off every address is measured on the test interface;
-    # the harness tunnels share one key, which is skipped while one is on)
+    # the harness tunnels share one key, which is skipped while one is on);
+    # the log holds this run's links only
+    rm -f "$WGS_IPLOG"
     out=$(WGS_TEST_HS_MAX=2 WGS_IP="$FAKES/ipo6" ctl test ZZ 2>&1)
     check "speed test: an IPv6 server gets rule 4990 in the IPv6 rules before its link is up" "1 1" "$(grep -c '^test: 2001:db8::3 $' "$WGS_IPLOG") $(grep -c '^test: 2001:db8::1 $' "$WGS_IPLOG")"
     check "speed test: an IPv4 server next to them as before" "1 1" "$(grep -c '^test: 203.0.113.94 $' "$WGS_IPLOG") $(echo "$out" | grep -c '^r=2001:db8::3|||wg-ZZ-3|no_handshake')"
@@ -2166,6 +2314,8 @@ EOF
     conf "$WGS_DL/wg-ZZ-5.conf" 203.0.113.95:51820
     check "IPv4 endpoint as before" "1 1" "$(ctl import wg-ZZ-5.conf | kv imported) $(ctl list | grep -c '^tunnel=wg-ZZ-5 endpoint=203.0.113.95:51820 ')"
     ip -6 route del default via fd11::1 dev wlan0 table 1028 2>/dev/null
+    ip -6 rule del pref 32000 unreachable; ip -6 rule del pref 31000; ip -6 rule del pref 16000
+    ip -6 route del fd11::/64 dev wlan0 table 1028 2>/dev/null
     ip -6 addr del fd11::50/64 dev wlan0 2>/dev/null
     echo 1 > "$WGS_PROC6/all/disable_ipv6"
     unset WGS_IPLOG
@@ -2443,6 +2593,29 @@ if want boot_leftovers; then
     rm -f "$WGS_DATA/tunnels/wg-BL.conf.tmp.7.conf"
 fi
 
+if want clear_keys; then
+    echo "clear_keys: Delete and Clear all remove the copies of a private key that a stopped command left"
+    reset_state
+    conf "$WGS_DL/wg-CK-1.conf" 203.0.113.103:51820
+    conf "$WGS_DL/wg-CK-2.conf" 203.0.113.104:51820
+    ctl import wg-CK-1.conf >/dev/null; ctl import wg-CK-2.conf >/dev/null
+    # a tunnel whose name looks like a temp file is a tunnel
+    cp "$WGS_DATA/tunnels/wg-CK-2.conf" "$WGS_DATA/tunnels/wg-CK.conf.tmp.7.conf"
+    # what import, backup, restore and a tunnel load leave when stopped midway
+    ck_plant() {
+        cp "$WGS_DATA/tunnels/wg-CK-2.conf" "$STATE/setconf.99901"
+        for d in import.99902 bk.99903 bkv.99904 restore.99905; do mkdir -p "$STATE/$d"; cp "$WGS_DATA/tunnels/wg-CK-2.conf" "$STATE/$d/wg-CK-2.conf"; done
+        cp "$WGS_DATA/tunnels/wg-CK-2.conf" "$WGS_DATA/tunnels/wg-CK-2.conf.tmp.99906"
+    }
+    ck_left() { find "$STATE" "$WGS_DATA/tunnels" -mindepth 1 -maxdepth 1 \( -name 'setconf.*' -o -name 'import.*' -o -name 'bk.*' -o -name 'bkv.*' -o -name 'restore.*' -o -name '*.conf.tmp.*' \) | sed "s#^$WGS_DATA/##" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'; }
+    ck_plant
+    ctl remove wg-CK-1 >/dev/null
+    check "Delete: the key copies removed, the other tunnels kept" "tunnels/wg-CK.conf.tmp.7.conf yes" "$(ck_left) $([ -f "$WGS_DATA/tunnels/wg-CK-2.conf" ] && echo yes || echo no)"
+    ck_plant
+    ctl removeall >/dev/null
+    check "Clear all: no key copy left" "" "$(ck_left)"
+fi
+
 if want migrate_fail; then
     echo "migrate_fail: the r3 -> r4 move of the settings keeps them when the rename fails"
     # mv that cannot rename the old settings file; every other mv works
@@ -2543,6 +2716,24 @@ if want pause_zero; then
     check "pause 08: paused for 8 minutes" "1 paused 1" "$(echo "$out" | grep -c '^ok=1') $(st state) $([ "$(st pause_left)" -gt 420 ] 2>/dev/null && echo 1 || echo 0)"
     ctl resume >/dev/null
     check "pause 0 and 00: refused (1-1440)" "1 1" "$(ctl pause 0 2>&1 | grep -c '^error=minutes must be 1-1440') $(ctl pause 00 2>&1 | grep -c '^error=minutes must be 1-1440')"
+    ctl down >/dev/null
+fi
+
+if want pause_lock_wait; then
+    echo "pause_lock_wait: pause minutes kept while ctl waits for a lock that has no pid yet"
+    reset_state
+    conf "$WGS_DL/wg-PW-1.conf" 203.0.113.109:51820
+    ctl import wg-PW-1.conf >/dev/null
+    ctl up wg-PW-1 >/dev/null
+    # another process has just made the lock and not written its pid yet;
+    # it lets go 1.5 s later
+    mkdir "$STATE/lock"
+    ( sleep 1.5; rm -rf "$STATE/lock" ) & c=$!
+    out=$(ctl pause 5 2>&1)
+    wait "$c"
+    l=$(st pause_left)
+    check "pause 5 after a wait for the lock: paused for 5 minutes" "1 paused 1" "$(echo "$out" | grep -c '^ok=1') $(st state) $([ "$l" -gt 240 ] 2>/dev/null && [ "$l" -le 300 ] && echo 1 || echo 0)"
+    ctl resume >/dev/null
     ctl down >/dev/null
 fi
 
@@ -2669,32 +2860,37 @@ fi
 if want zip_newline; then
     echo "zip_newline: a zip entry whose name holds a line break and a path makes root read no file outside the zip"
     reset_state
-    # a usable tunnel file outside the zip; the entry's name ends in its path
-    conf "$RUN/outside.conf" 203.0.113.118:51820
-    python3 -I - "$WGS_DL/nl.zip" "$RUN/outside.conf" <<'EOF'
+    if command -v python3 >/dev/null; then
+        # a usable tunnel file outside the zip; the entry's name ends in its path
+        conf "$RUN/outside.conf" 203.0.113.118:51820
+        python3 -I - "$WGS_DL/nl.zip" "$RUN/outside.conf" <<'EOF'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z:
     z.writestr("a\n" + sys.argv[2], "not a tunnel\n")
 EOF
-    out=$(ctl import nl.zip 2>&1)
-    check "import: the outside file not imported" "0 0" "$(echo "$out" | grep -c '^imported=outside') $(ctl list | grep -c '203\.0\.113\.118')"
-    ctl removeall >/dev/null
-    mkdir -p "$WGS_BACKUP_ROOT"; cp "$WGS_DL/nl.zip" "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
-    out=$(ctl restore 2>&1)
-    check "restore: the outside file not imported" "0 0" "$(echo "$out" | grep -c '^imported=outside') $(ctl list | grep -c '203\.0\.113\.118')"
-    rm -f "$WGS_DL/nl.zip" "$WGS_BACKUP_ROOT/wg-shield-backup.zip" "$RUN/outside.conf"
+        out=$(ctl import nl.zip 2>&1)
+        check "import: the outside file not imported" "0 0" "$(echo "$out" | grep -c '^imported=outside') $(ctl list | grep -c '203\.0\.113\.118')"
+        ctl removeall >/dev/null
+        mkdir -p "$WGS_BACKUP_ROOT"; cp "$WGS_DL/nl.zip" "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
+        out=$(ctl restore 2>&1)
+        check "restore: the outside file not imported" "0 0" "$(echo "$out" | grep -c '^imported=outside') $(ctl list | grep -c '203\.0\.113\.118')"
+        rm -f "$WGS_DL/nl.zip" "$WGS_BACKUP_ROOT/wg-shield-backup.zip" "$RUN/outside.conf"
+    else
+        echo "  skip (python3 missing)"
+    fi
 fi
 
 if want zip_links; then
     echo "zip_links: symlink entries in an export zip or the backup make root neither write nor import a file outside it"
     reset_state
-    # a usable tunnel file outside the zip, in a folder of its own
-    LO="$RUN/linkout"; rm -rf "$LO"; mkdir -p "$LO"
-    conf "$LO/outside.conf" 203.0.113.127:51820
-    # one zip per shape: a link to the folder (absolute, relative) with a
-    # file written through it, a .conf entry that is a link to the outside file
-    for shape in abs rel file; do
-        python3 -I - "$WGS_DL/link-$shape.zip" "$LO" "$shape" <<'EOF'
+    if command -v python3 >/dev/null; then
+        # a usable tunnel file outside the zip, in a folder of its own
+        LO="$RUN/linkout"; rm -rf "$LO"; mkdir -p "$LO"
+        conf "$LO/outside.conf" 203.0.113.127:51820
+        # one zip per shape: a link to the folder (absolute, relative) with a
+        # file written through it, a .conf entry that is a link to the outside file
+        for shape in abs rel file; do
+            python3 -I - "$WGS_DL/link-$shape.zip" "$LO" "$shape" <<'EOF'
 import sys, zipfile, stat
 p, out, shape = sys.argv[1:]
 def link(z, name, target):
@@ -2705,16 +2901,19 @@ with zipfile.ZipFile(p, "w") as z:
     if shape == "rel": link(z, "lnk", "../../../linkout"); z.writestr("lnk/planted.conf", "x\n")
     if shape == "file": link(z, "x.conf", out + "/outside.conf")
 EOF
-    done
-    for shape in abs rel file; do ctl import "link-$shape.zip" >/dev/null 2>&1; done
-    check "import: nothing written outside, the outside file not imported" "outside.conf 0" "$(find "$LO" -mindepth 1 -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//') $(ctl list | grep -c '203\.0\.113\.127')"
-    mkdir -p "$WGS_BACKUP_ROOT"
-    for shape in abs rel file; do
-        cp "$WGS_DL/link-$shape.zip" "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
-        ctl restore >/dev/null 2>&1
-    done
-    check "restore: nothing written outside, the outside file not imported" "outside.conf 0" "$(find "$LO" -mindepth 1 -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//') $(ctl list | grep -c '203\.0\.113\.127')"
-    rm -rf "$LO" "$WGS_DL"/link-*.zip "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
+        done
+        for shape in abs rel file; do ctl import "link-$shape.zip" >/dev/null 2>&1; done
+        check "import: nothing written outside, the outside file not imported" "outside.conf 0" "$(find "$LO" -mindepth 1 -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//') $(ctl list | grep -c '203\.0\.113\.127')"
+        mkdir -p "$WGS_BACKUP_ROOT"
+        for shape in abs rel file; do
+            cp "$WGS_DL/link-$shape.zip" "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
+            ctl restore >/dev/null 2>&1
+        done
+        check "restore: nothing written outside, the outside file not imported" "outside.conf 0" "$(find "$LO" -mindepth 1 -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//') $(ctl list | grep -c '203\.0\.113\.127')"
+        rm -rf "$LO" "$WGS_DL"/link-*.zip "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
+    else
+        echo "  skip (python3 missing)"
+    fi
 fi
 
 if want parse_glob; then
@@ -2803,6 +3002,133 @@ EOF
     rm -rf "$RUN/mvfail" "$WGS_SYSNET/wgs0"
 fi
 
+if want pingable_import; then
+    echo "pingable_import: a tunnel imported again counts as never answered a ping"
+    reset_state
+    conf "$WGS_DL/wg-PI-1.conf" 203.0.113.151:51820
+    ctl import wg-PI-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"
+    ctl up wg-PI-1 >/dev/null
+    mkdir -p "$RUN/pi" "$WGS_SYSNET/wgs0"
+    printf '#!/bin/sh\nexit 0\n' > "$RUN/pi/ping-ok"; chmod 755 "$RUN/pi/ping-ok"
+    cat > "$RUN/pi/lc.sh" <<'EOF'
+. "$WGS_MODDIR/sh/common.sh"; . "$WGS_MODDIR/sh/tunnels.sh"; . "$WGS_MODDIR/sh/net.sh"
+settings_load; live_check
+EOF
+    rm -f "$STATE/live_probe_at"; WGS_PING="$RUN/pi/ping-ok" $TSH "$RUN/pi/lc.sh" >/dev/null 2>&1
+    check "the first server answered a ping" 1 "$(grep -cxF wg-PI-1 "$STATE/pingable")"
+    # the same name on another server, which drops pings (handshakes and traffic work)
+    conf "$WGS_DL/wg-PI-1.conf" 203.0.113.152:51820
+    ctl import wg-PI-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"
+    ctl status >/dev/null
+    for i in 1 2; do rm -f "$STATE/live_probe_at"; $TSH "$RUN/pi/lc.sh" >/dev/null 2>&1; done
+    ctl status >/dev/null
+    check "no ping answer from the new server: the handshake decides, state up" "up " "$(st state) $(st recover)"
+    rm -rf "$RUN/pi" "$WGS_SYSNET/wgs0"
+    ctl down >/dev/null
+fi
+
+if want pingable_reload; then
+    echo "pingable_reload: a ping answer counts only for the tunnel load it went through"
+    reset_state
+    conf "$WGS_DL/wg-PR-1.conf" 203.0.113.161:51820
+    ctl import wg-PR-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"
+    ctl up wg-PR-1 >/dev/null
+    mkdir -p "$RUN/pr" "$WGS_SYSNET/wgs0"
+    printf '#!/bin/sh\nexit 0\n' > "$RUN/pr/ping-ok"; chmod 755 "$RUN/pr/ping-ok"
+    cat > "$RUN/pr/prl.sh" <<'EOF'
+. "$WGS_MODDIR/sh/common.sh"; . "$WGS_MODDIR/sh/tunnels.sh"; . "$WGS_MODDIR/sh/net.sh"
+settings_load; live_check
+EOF
+    # prl [PING]: the watchdog's check once (default: the ping that never answers)
+    prl() { rm -f "$STATE/live_probe_at"; WGS_PING="${1:-$FAKES/ping}" $TSH "$RUN/pr/prl.sh" >/dev/null 2>&1; }
+    prl "$RUN/pr/ping-ok"
+    check "the first server answered a ping" 1 "$(grep -cxF wg-PR-1 "$STATE/pingable")"
+    # imported again on a server that drops pings; before a tick loads it,
+    # the watchdog's check pings through the old load, whose server answers
+    conf "$WGS_DL/wg-PR-1.conf" 203.0.113.162:51820
+    ctl import wg-PR-1.conf >/dev/null
+    prl "$RUN/pr/ping-ok"
+    check "the old server's answer does not mark the new file" 0 "$(grep -cxF wg-PR-1 "$STATE/pingable")"
+    date +%s > "$STATE/fake_hs"
+    ctl status >/dev/null
+    for i in 1 2; do prl; done
+    ctl status >/dev/null
+    check "no ping answer from the new server: the handshake decides, state up" "up " "$(st state) $(st recover)"
+    # a ping under way while a tick (the WebUI's poll) loads the file
+    # imported again: its answer is the load it left through
+    prl "$RUN/pr/ping-ok"
+    check "the loaded server's answer marks it" 1 "$(grep -cxF wg-PR-1 "$STATE/pingable")"
+    conf "$RUN/pr/wg-PR-1.conf" 203.0.113.163:51820
+    cat > "$RUN/pr/ping-reload" <<EOF
+#!/bin/sh
+WGS_PING="$FAKES/ping" $TSH "$MOD/ctl.sh" import "$RUN/pr/wg-PR-1.conf" >/dev/null 2>&1
+date +%s > "$STATE/fake_hs"
+WGS_PING="$FAKES/ping" $TSH "$MOD/ctl.sh" status >/dev/null 2>&1
+exit 0
+EOF
+    chmod 755 "$RUN/pr/ping-reload"
+    prl "$RUN/pr/ping-reload"
+    check "loaded again during the ping: its answer marks nothing, no sign of life for the new load" "0 no" "$(grep -cxF wg-PR-1 "$STATE/pingable") $([ -f "$STATE/alive_at" ] && echo yes || echo no)"
+    for i in 1 2; do prl; done
+    ctl status >/dev/null
+    check "no ping answer from that server either: state up" "up " "$(st state) $(st recover)"
+    # no answer while the user switches to another tunnel: the missing
+    # answer was the old one's, the new tunnel is not taken for dead
+    conf "$WGS_DL/wg-PR-2.conf" 203.0.113.164:51820
+    ctl import wg-PR-2.conf >/dev/null
+    ctl down >/dev/null; date +%s > "$STATE/fake_hs"; ctl up wg-PR-1 >/dev/null
+    prl "$RUN/pr/ping-ok"
+    check "up and answering before the switch" "up 1" "$(st state) $(grep -cxF wg-PR-1 "$STATE/pingable")"
+    cat > "$RUN/pr/ping-switch" <<EOF
+#!/bin/sh
+date +%s > "$STATE/fake_hs"
+WGS_PING="$FAKES/ping" $TSH "$MOD/ctl.sh" up wg-PR-2 >/dev/null 2>&1
+exit 1
+EOF
+    chmod 755 "$RUN/pr/ping-switch"
+    prl "$RUN/pr/ping-switch"
+    ctl status >/dev/null
+    check "switched during a ping that got no answer: no 'no answer' for the new tunnel" "no up wg-PR-2 " "$([ -f "$STATE/dead_at" ] && echo yes || echo no) $(st state) $(st tunnel) $(st recover)"
+    rm -rf "$RUN/pr" "$WGS_SYSNET/wgs0"
+    ctl down >/dev/null
+fi
+
+if want gpay_users; then
+    echo "gpay_users: rule 5015 for Play services' uid in every user pm lists"
+    reset_state
+    # pm lists one uid per user (10*100000 + 10123 on a phone; the namespace
+    # maps uids up to 65536 only, so a made-up 60123 stands for it); ping
+    # names the payment server's address
+    mkdir -p "$RUN/gu"
+    printf '#!/bin/sh\necho "package:com.google.android.gms uid:10123,60123"\n' > "$RUN/gu/pm"
+    cat > "$RUN/gu/ping" <<'EOF'
+#!/bin/sh
+for a; do :; done
+[ "$a" = payments-pa.googleapis.com ] || exit 1
+echo "PING $a (192.0.2.30) from 10.2.0.2 wgs0: 56(84) bytes of data."
+exit 1
+EOF
+    chmod 755 "$RUN/gu/pm" "$RUN/gu/ping"
+    conf "$WGS_DL/wg-GU-1.conf" 203.0.113.102:51820
+    ctl import wg-GU-1.conf >/dev/null
+    WGS_PM="$RUN/gu/pm" WGS_PING="$RUN/gu/ping" ctl set gpay 1 >/dev/null
+    date +%s > "$STATE/fake_hs"
+    WGS_PM="$RUN/gu/pm" WGS_PING="$RUN/gu/ping" ctl up wg-GU-1 >/dev/null
+    check "Play services' uids of both users" "10123 60123" "$(cat "$STATE/gpay_uid")"
+    check "a rule 5015 per user to the address" "1 1" "$(grep -c '5015 iif lo uidrange 10123-10123 to 192.0.2.30/32 ' "$STATE/rules.want") $(grep -c '5015 iif lo uidrange 60123-60123 to 192.0.2.30/32 ' "$STATE/rules.want")"
+    if [ "${WGS_UIDS:-}" = 1 ]; then
+        gu_dev() { ip route get 192.0.2.30 uid "$1" 2>&1 | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n1; }
+        check "the second user's Play services to the payment server: the Wi-Fi; another app: the tunnel" "wlan0 wgs0" "$(gu_dev 60123) $(gu_dev 60124)"
+    else
+        echo "  skip uid routes (no subuid range: unshare --map-auto failed)"
+    fi
+    WGS_PM="$RUN/gu/pm" WGS_PING="$RUN/gu/ping" ctl down >/dev/null
+    rm -rf "$RUN/gu"
+fi
+
 if want speedmerge; then
     echo "speedmerge: speed test results of an address keep its other tunnels; the test lock"
     reset_state
@@ -2824,6 +3150,31 @@ if want speedmerge; then
     check "speed test lock without a pid: busy while new, taken over when old" "a speed test is already running|no tunnels in QQ" "$b|$(ctl test QQ 2>&1 | sed -n 's/^error=//p')"
     rm -rf "$STATE/test.lock"
     reset_state
+fi
+
+if want speed_switch; then
+    echo "speed_switch: a tunnel switched on during a speed test is measured as the one that is on"
+    reset_state
+    conf "$WGS_DL/wg-SW-1.conf" 203.0.113.171:51820; conf "$WGS_DL/wg-SW-2.conf" 203.0.113.172:51820
+    ctl import wg-SW-1.conf >/dev/null; ctl import wg-SW-2.conf >/dev/null
+    mkdir -p "$RUN/sw"; date +%s > "$STATE/fake_test_hs"
+    # ping: through wgs0 it answers; the first one through wgt0 (wg-SW-1's
+    # address) switches wg-SW-2 on meanwhile, as the WebUI or the
+    # auto-switch can, and gets no answer
+    cat > "$RUN/sw/ping" <<EOF
+#!/bin/sh
+case " \$* " in *" -I wgs0 "*) echo "rtt min/avg/max/mdev = 1.0/7.0/9.0/1.0 ms"; exit 0 ;; esac
+if [ ! -f "$RUN/sw/switched" ]; then
+    : > "$RUN/sw/switched"; date +%s > "$STATE/fake_hs"
+    WGS_PING="$FAKES/ping" $TSH "$MOD/ctl.sh" up wg-SW-2 >/dev/null 2>&1
+fi
+exit 1
+EOF
+    chmod 755 "$RUN/sw/ping"
+    out=$(WGS_PING="$RUN/sw/ping" WGS_TEST_HS_MAX=2 ctl test SW 2>&1)
+    check "switched on during the test: its address measured through wgs0, not with its key on wgt0" "wg-SW-2 1 1" "$(st tunnel) $(echo "$out" | grep -c '^r=203.0.113.171|.*|wg-SW-1|no_answer$') $(echo "$out" | grep -c '^r=203.0.113.172||7|wg-SW-2|active$')"
+    rm -rf "$RUN/sw" "$STATE/fake_test_hs"
+    ctl down >/dev/null
 fi
 
 if want speedbusy; then
@@ -3129,6 +3480,367 @@ if want speed_moved; then
     conf "$WGS_DL/wg-SV-2.conf" 203.0.113.198:51820
     ctl import wg-SV-2.conf >/dev/null
     check "the moved tunnel untested, the other keeps the result, also imported again on its server; both moved: no line left" "1 1 50000 90000 1 0" "$b $(grep -c . "$WGS_DATA/speedtest")"
+fi
+
+if want speed_reimport; then
+    echo "speed_reimport: a tunnel imported again on another server while a speed test runs loses the old server's result"
+    reset_state
+    conf "$WGS_DL/wg-RI-1.conf" 203.0.113.181:51820
+    conf "$WGS_DL/wg-RI-2.conf" 203.0.113.182:51820; conf "$WGS_DL/wg-RI-3.conf" 203.0.113.182:51820
+    conf "$WGS_DL/wg-RI-4.conf" 203.0.113.183:51820; conf "$WGS_DL/wg-XO-1.conf" 203.0.113.189:51820
+    for n in RI-1 RI-2 RI-3 RI-4 XO-1; do ctl import "wg-$n.conf" >/dev/null; done
+    # an earlier test of another box
+    echo "203.0.113.189|5|30|ok|$(date +%s)|wg-XO-1" > "$WGS_DATA/speedtest"
+    mkdir -p "$RUN/ri"; date +%s > "$STATE/fake_test_hs"
+    conf "$RUN/ri/wg-RI-2.conf" 203.0.113.187:51820; conf "$RUN/ri/wg-RI-4.conf" 203.0.113.188:51820
+    conf "$RUN/ri/wg-XO-1.conf" 203.0.113.190:51820
+    # ping through wgt0: the first one (the first server address of the box)
+    # imports three tunnels again on other servers meanwhile - one of the
+    # box sharing an address with another, the only one of an address, and
+    # one of another box; every ping answers
+    cat > "$RUN/ri/ping" <<EOF
+#!/bin/sh
+if [ ! -f "$RUN/ri/moved" ]; then
+    : > "$RUN/ri/moved"
+    for f in wg-RI-2 wg-RI-4 wg-XO-1; do $TSH "$MOD/ctl.sh" import "$RUN/ri/\$f.conf" >/dev/null 2>&1; done
+fi
+echo "rtt min/avg/max/mdev = 1.0/9.0/9.0/1.0 ms"
+exit 0
+EOF
+    chmod 755 "$RUN/ri/ping"
+    out=$(WGS_PING="$RUN/ri/ping" WGS_TEST_HS_MAX=2 ctl test RI 2>&1)
+    check "the three imported again during the test" "1 1 1" "$(grep -c '203.0.113.187' "$WGS_DATA/tunnels/wg-RI-2.conf") $(grep -c '203.0.113.188' "$WGS_DATA/tunnels/wg-RI-4.conf") $(grep -c '203.0.113.190' "$WGS_DATA/tunnels/wg-XO-1.conf")"
+    check "results: the old servers name none of them, the shared address only the tunnel still on it" "203.0.113.181|ok|wg-RI-1 203.0.113.182|ok|wg-RI-3 " "$(cut -d'|' -f1,4,6 "$WGS_DATA/speedtest" | sort | tr '\n' ' ')"
+    check "the test's own lines: no measurement of an address left without tunnels" "2 1" "$(echo "$out" | grep -c '^r=') $(echo "$out" | grep -c '^r=203.0.113.182|.*|wg-RI-3|ok$')"
+    rm -rf "$RUN/ri" "$STATE/fake_test_hs"
+    reset_state
+fi
+
+if want notify_test; then
+    echo "notify_test: the test notification is judged by its post, not by the log's last line"
+    mkdir -p "$RUN/nt"
+    # tail that finds another line after the notification's own (the watchdog
+    # logs at any moment), then reads the log as usual
+    printf '#!/bin/sh\nprintf "%%s\\n" "2026-01-01 00:00:00 [INFO] another line" >> "%s"\nexec "%s" "$@"\n' "$WGS_DATA/logs/wg-shield.log" "$(command -v tail)" > "$RUN/nt/tail"
+    printf '#!/bin/sh\nexit 1\n' > "$RUN/nt/su-fail"
+    chmod 755 "$RUN/nt/tail" "$RUN/nt/su-fail"
+    out=$(PATH="$RUN/nt:$PATH" ctl notifytest 2>&1)
+    check "posted, another log line after it: ok" "1|" "$(echo "$out" | kv ok)|$(echo "$out" | sed -n 's/^error=//p')"
+    out=$(WGS_SU="$RUN/nt/su-fail" ctl notifytest 2>&1)
+    check "the post refused: the error" "0|the notification could not be posted (see Log)" "$(echo "$out" | kv ok)|$(echo "$out" | sed -n 's/^error=//p')"
+    rm -rf "$RUN/nt"
+fi
+
+if want semicolon_line; then
+    echo "semicolon_line: a ';' line, a comment to the parser, does not reach setconf (wg refuses it)"
+    mkdir -p "$RUN/sc"
+    conf "$RUN/sc/wg-SC-1.conf" 203.0.113.61:51820
+    printf '%s\n' '; a note' '  ; an indented note' '# a note wg skips itself' >> "$RUN/sc/wg-SC-1.conf"
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    out=$($TSH -c '. "$WGS_MODDIR/sh/common.sh"; . "$WGS_MODDIR/sh/tunnels.sh"
+        tun_parse "$1" && tun_setconf "$1" "$2" && echo parsed' sh "$RUN/sc/wg-SC-1.conf" "$RUN/sc/out")
+    check "parsed; no ';' line in what setconf gets, the keys and the '#' line there" "parsed 0 1 1 1" "$out $(grep -c '^;' "$RUN/sc/out") $(grep -c '^PublicKey' "$RUN/sc/out") $(grep -c '^PrivateKey' "$RUN/sc/out") $(grep -c '^#' "$RUN/sc/out")"
+    rm -rf "$RUN/sc"
+fi
+
+if want inline_comment; then
+    echo "inline_comment: a comment after a value (Key = value # note) is read the way wg reads it"
+    printf '%s\n' '[Interface]' 'PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= # my key' 'Address = 192.0.2.2/32 # inside' 'DNS = 192.0.2.1 # resolver' '' \
+        '[Peer] # the server' 'PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB= # its key' 'AllowedIPs = 0.0.0.0/0 # all' 'Endpoint = 203.0.113.62:51820 # home' > "$WGS_DL/wg-IC-1.conf"
+    out=$(ctl import wg-IC-1.conf 2>&1)
+    check "imported; its row: endpoint, address, valid" "1 1|203.0.113.62:51820|192.0.2.2/32|1" "$(echo "$out" | kv ok) $(echo "$out" | kv imported)|$(ctl poll | sed -n 's/^t=wg-IC-1|//p' | cut -d'|' -f1-3)"
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    out=$($TSH -c '. "$WGS_MODDIR/sh/common.sh"; . "$WGS_MODDIR/sh/tunnels.sh"; . "$WGS_MODDIR/sh/net.sh"
+        tun_parse "$1"; tun_setconf "$1" "$2"; tun_privkey "$1"' sh "$WGS_DATA/tunnels/wg-IC-1.conf" "$RUN/ic.out")
+    check "the private key without the comment; keepalive added under [Peer] # ..." "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= 1" "$out $(grep -c '^PersistentKeepalive = 25$' "$RUN/ic.out")"
+    rm -f "$RUN/ic.out" "$WGS_DL/wg-IC-1.conf"
+    ctl remove wg-IC-1 >/dev/null
+fi
+
+if want uninstall; then
+    echo "uninstall: uninstall.sh leaves no rule, table, link, chain or file of the module (the backup stays)"
+    # no watchdog runs here: whether uninstall.sh stops one is a device ordering fact, not checked
+    export WGS_IP="$FAKES/ipn"
+    reset_state; rm -rf "$WGS_IPT_DIR"
+    echo 0 > "$WGS_PROC6/all/disable_ipv6"; mkdir -p "$WGS_PROC6/wgs0"; echo 0 > "$WGS_PROC6/wgs0/disable_ipv6"
+    ip -6 addr add fd11::50/64 dev wlan0 nodad 2>/dev/null
+    ip -6 route add fd11::/64 dev wlan0 table 1028 2>/dev/null
+    ip -6 route add default via fd11::1 dev wlan0 table 1028 2>/dev/null
+    ip -6 rule add pref 16000 fwmark 0x10064/0x1ffff iif lo lookup 1028
+    ip -6 rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+    ip -6 rule add pref 32000 unreachable
+    conf "$WGS_DL/wg-UN-1.conf" 203.0.113.70:51820
+    sed -i 's#^Address = .*#Address = 10.2.0.2/32, fd00::2/128#; s#^AllowedIPs = .*#AllowedIPs = 0.0.0.0/0, ::/0#; s#^DNS = .*#DNS = 10.2.0.1, fd00::53#' "$WGS_DL/wg-UN-1.conf"
+    ctl import wg-UN-1.conf >/dev/null
+    ctl backup >/dev/null
+    date +%s > "$STATE/fake_hs"
+    ctl up wg-UN-1 >/dev/null
+    ctl set landns 1 >/dev/null
+    ctl status >/dev/null
+    # what a speed test killed midway leaves (test_cleanup removes it)
+    ip link add wgt0 type veth 2>/dev/null
+    ip rule add pref 4990 iif lo to 203.0.113.71/32 lookup 1028
+    ip -6 rule add pref 4990 iif lo to 2001:db8::71/128 lookup 1028
+    ip rule add pref 4991 iif lo oif wgt0 lookup 51821
+    ip link set wgt0 up; ip route add default dev wgt0 table 51821
+    # routes that deleting wgs0 and wgt0 does not take away: only the flushes do
+    ip route add 198.51.100.0/24 dev wlan0 table 51821
+    ip route add 198.51.100.0/24 dev wlan0 table 51820
+    ip -6 route add 2001:db8:1::/64 dev wlan0 table 51820
+    # the compatibility copy of the status file (up to 1.0-r3) and the old settings file
+    mkdir -p "$WGS_ADB/wg-shield-state"; echo state=up > "$WGS_ADB/wg-shield-state/status"
+    echo ACTIVE= > "$WGS_ADB/wg-shield.conf"
+    ours() { { ip rule; ip -6 rule; } | grep -cE '^(499[0-9]|50[0-9][0-9]):'; }
+    chains() { cat "$WGS_IPT_DIR/nat" "$WGS_IPT_DIR/filter" "$WGS_IPT_DIR/v6/nat" "$WGS_IPT_DIR/v6/filter" 2>/dev/null | grep -c 'wgs_'; }
+    check "before: up, IPv6 through the tunnel, LAN DNS, the IPv6 DNS refusal" "up tunnel wlan0 yes" "$(st state) $(st ipv6) $(st dns_lan) $(grep -q -- '-N wgs_dnsb' "$WGS_IPT_DIR/v6/filter" 2>/dev/null && echo yes || echo no)"
+    check "before: rules and chains of the module exist" "yes yes" "$([ "$(ours)" -gt 10 ] && echo yes || echo no) $([ "$(chains)" -gt 10 ] && echo yes || echo no)"
+    $TSH "$MOD/uninstall.sh"
+    check "no rule 4990-5099 left (IPv4, IPv6)" 0 "$(ours)"
+    check "tables 51820 and 51821 empty (IPv4, IPv6)" "" "$(ip route show table 51820 2>/dev/null; ip -6 route show table 51820 2>/dev/null; ip route show table 51821 2>/dev/null; ip -6 route show table 51821 2>/dev/null)"
+    check "no wgs0, no wgt0" "no no" "$(ip link show wgs0 >/dev/null 2>&1 && echo yes || echo no) $(ip link show wgt0 >/dev/null 2>&1 && echo yes || echo no)"
+    check "no wgs_ chain or jump (nat, filter, IPv6 nat, IPv6 filter)" 0 "$(chains)"
+    check "the module's folder, the old status copy and the old settings file gone" "no no no" "$([ -e "$WGS_DATA" ] && echo yes || echo no) $([ -e "$WGS_ADB/wg-shield-state" ] && echo yes || echo no) $([ -e "$WGS_ADB/wg-shield.conf" ] && echo yes || echo no)"
+    check "the backup in shared storage stays" yes "$([ -s "$WGS_BACKUP_ROOT/wg-shield-backup.zip" ] && echo yes || echo no)"
+    rm -rf "$WGS_BACKUP_ROOT" "$WGS_DL/wg-UN-1.conf"
+    ip -6 rule del pref 32000 unreachable; ip -6 rule del pref 31000; ip -6 rule del pref 16000
+    ip -6 route del default via fd11::1 dev wlan0 table 1028 2>/dev/null
+    ip -6 route del fd11::/64 dev wlan0 table 1028 2>/dev/null
+    ip -6 addr del fd11::50/64 dev wlan0 2>/dev/null
+    echo 1 > "$WGS_PROC6/all/disable_ipv6"
+    export WGS_IP="$REALIP"
+fi
+
+if want key_leak; then
+    echo "key_leak: no private, preshared or header protection key in the commands' output, the log or a state file"
+    reset_state
+    KPRIV=KqKqKqKqKqKqKqKqKqKqKqKqKqKqKqKqKqKqKqKqKqA=
+    KPSK=PsPsPsPsPsPsPsPsPsPsPsPsPsPsPsPsPsPsPsPsPsA=
+    KHPK=HpHpHpHpHpHpHpHpHpHpHpHpHpHpHpHpHpHpHpHpHpA=
+    keys="${KPRIV#K}|$KPSK|$KHPK"           # the private key one character short too
+    # wg / awg show printing every key, with the labels the filter of ctl.sh
+    # diag names (the header protection key: awg only)
+    for t in wg awg; do
+        hpk=""; [ "$t" = awg ] && hpk="  header protection key: $KHPK"
+        cat > "$RUN/fake-$t" <<EOF
+#!/bin/sh
+case "\$1" in
+    --version) echo "$t-tools v1.0.0" ;;
+    show) printf '%s\n' "interface: \$2" "  public key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=" "  private key: $KPRIV" "$hpk" "" "peer: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=" "  preshared key: $KPSK" "  endpoint: 203.0.113.90:51820" ;;
+    setconf) printf 'Line unrecognized: \140PrivateKey=%s\047\nConfiguration parsing error\n' "$KPRIV" >&2; exit 1 ;;
+esac
+EOF
+        chmod 755 "$RUN/fake-$t"
+    done
+    export WGS_WG="$RUN/fake-wg" WGS_AWG="$RUN/fake-awg"
+    conf "$WGS_DL/wg-KL-1.conf" 203.0.113.90:51820
+    sed -i "s#^PrivateKey = .*#PrivateKey = $KPRIV#; s#^Endpoint#PresharedKey = $KPSK\nEndpoint#" "$WGS_DL/wg-KL-1.conf"
+    conf "$WGS_DL/awg-KL-2.conf" 203.0.113.91:51820
+    sed -i "s#^PrivateKey = .*#PrivateKey = $KPRIV\nJc = 4\nHeaderProtectionKey = $KHPK#; s#^Endpoint#PresharedKey = $KPSK\nEndpoint#" "$WGS_DL/awg-KL-2.conf"
+    # a key one character short: refused, the message must not quote it
+    conf "$WGS_DL/bad-KL-3.conf" 203.0.113.92:51820
+    sed -i "s#^PrivateKey = .*#PrivateKey = ${KPRIV#K}#" "$WGS_DL/bad-KL-3.conf"
+    out=""
+    for c in "import wg-KL-1.conf" "import awg-KL-2.conf" "import bad-KL-3.conf" "list" "files" "up wg-KL-1" "status" "poll" "backup" "backupinfo" "restore"; do
+        [ -d "$STATE" ] && date +%s > "$STATE/fake_hs"
+        # shellcheck disable=SC2086 # the command and its argument
+        out="$out
+$(ctl $c 2>&1)"
+    done
+    check "both tunnels imported, the short key refused" "1 1 0" "$(printf '%s\n' "$out" | kv imported | head -n 3 | tr '\n' ' ' | sed 's/ $//')"
+    mkdir -p "$WGS_SYSNET/wgs0"
+    echo DEVTYPE=wireguard > "$WGS_SYSNET/wgs0/uevent"
+    d1=$(ctl diag 2>&1)
+    ctl up awg-KL-2 >/dev/null 2>&1; date +%s > "$STATE/fake_hs"; ctl status >/dev/null 2>&1
+    echo DEVTYPE=amneziawg > "$WGS_SYSNET/wgs0/uevent"
+    d2=$(ctl diag 2>&1)
+    check "diag shows the tool's output (wg, awg)" "1 1" "$(printf '%s\n' "$d1" | grep -c '^== wg (keys hidden)') $(printf '%s\n' "$d2" | grep -c '^== awg (keys hidden)')"
+    check "diag keeps the lines without a key" "1 1" "$(printf '%s\n' "$d1" | grep -c 'public key: BBBB') $(printf '%s\n' "$d2" | grep -c 'public key: BBBB')"
+    check "no key in the output of import, list, files, up, status, poll, backup, backupinfo, restore" 0 "$(printf '%s\n' "$out" | grep -cE "$keys")"
+    check "no key in diag (wg, awg)" "0 0" "$(printf '%s\n' "$d1" | grep -cE "$keys") $(printf '%s\n' "$d2" | grep -cE "$keys")"
+    check "no key in ctl log" 0 "$(ctl log 400 2>&1 | grep -cE "$keys")"
+    check "no key in any file of the module except the tunnel files" "" "$(grep -rlE "$keys" "$WGS_DATA" 2>/dev/null | grep -v "^$WGS_DATA/tunnels/[^/]*\.conf\$")"
+    check "tunnel files 600 in a 700 folder, the data folder 700" "600 600 700 700" "$(stat -c %a "$WGS_DATA/tunnels/wg-KL-1.conf" "$WGS_DATA/tunnels/awg-KL-2.conf" "$WGS_DATA/tunnels" "$WGS_DATA" | tr '\n' ' ' | sed 's/ $//')"
+    # the setconf error path, which the fake link never takes: the real link
+    # type (WGS_LINKTYPE unset, an ip that makes "type wireguard" a veth) and a
+    # wg whose setconf refuses the file quoting the private key's line between
+    # ` and ' - the log keeps the message, not the key
+    ctl down >/dev/null 2>&1
+    cat > "$RUN/ip-wgveth" <<EOF
+#!/bin/sh
+for x do shift; case "\$x" in wireguard|amneziawg) x=veth ;; esac; set -- "\$@" "\$x"; done
+exec "$REALIP" "\$@"
+EOF
+    chmod 755 "$RUN/ip-wgveth"
+    out=$(unset WGS_LINKTYPE; WGS_IP="$RUN/ip-wgveth" WGS_UP_WAIT=1 ctl up wg-KL-1 2>&1)
+    check "setconf refused: the state says so" "error fake-wg_setconf_failed" "$(st state) $(st reason)"
+    check "setconf refused: the log has the message with the quoted line cut" 1 "$(grep -cF 'fake-wg setconf (wg-KL-1): Line unrecognized: `…'"'"' Configuration parsing error' "$WGS_DATA/logs/wg-shield.log")"
+    check "setconf refused: no key in the output, the log or a state file" "0 0 " "$(printf '%s\n' "$out" | grep -cE "$keys") $(grep -cE "$keys" "$WGS_DATA/logs/wg-shield.log") $(grep -rlE "$keys" "$WGS_DATA" 2>/dev/null | grep -v "^$WGS_DATA/tunnels/[^/]*\.conf\$")"
+    rm -f "$RUN/ip-wgveth"
+    ctl down >/dev/null 2>&1
+    rm -rf "$WGS_SYSNET/wgs0" "$WGS_BACKUP_ROOT" "$RUN/fake-wg" "$RUN/fake-awg" "$WGS_DL"/*KL-*.conf
+    unset WGS_WG WGS_AWG
+fi
+
+if want delbackup_log; then
+    echo "delbackup_log: delbackup removes what the backup left and only that, log clear empties both log files"
+    reset_state
+    conf "$WGS_DL/wg-DB-1.conf" 203.0.113.95:51820
+    ctl import wg-DB-1.conf >/dev/null
+    out=$(ctl delbackup 2>&1)
+    check "no backup: delbackup fails" "0 no backup" "$(printf '%s\n' "$out" | sed -n 's/^ok=//p') $(printf '%s\n' "$out" | sed -n 's/^error=//p')"
+    ctl backup >/dev/null
+    # what an interrupted backup and 2.6-test1 left next to the zip
+    : > "$WGS_BACKUP_ROOT/.wg-shield-backup.zip.tmp"; : > "$WGS_BACKUP_ROOT/.wg-shield-backup.zip.tmp.list"
+    mkdir -p "$WGS_BACKUP_ROOT/backup"; : > "$WGS_BACKUP_ROOT/backup/wg-DB-1.conf"
+    check "before: the zip and the leftovers there" "yes yes yes" "$([ -f "$WGS_BACKUP_ROOT/wg-shield-backup.zip" ] && echo yes || echo no) $([ -f "$WGS_BACKUP_ROOT/.wg-shield-backup.zip.tmp" ] && echo yes || echo no) $([ -d "$WGS_BACKUP_ROOT/backup" ] && echo yes || echo no)"
+    check "delbackup" 1 "$(ctl delbackup | kv deleted)"
+    check "the backup folder is gone with all it held" no "$([ -e "$WGS_BACKUP_ROOT" ] && echo yes || echo no)"
+    check "backupinfo: no backup" 0 "$(ctl backupinfo | kv exists)"
+    # a file of the user's own in the folder: it stays, and the folder with it
+    ctl backup >/dev/null
+    echo mine > "$WGS_BACKUP_ROOT/notes.txt"
+    ctl delbackup >/dev/null
+    check "a file of the user's own stays, the zip goes" "mine no" "$(cat "$WGS_BACKUP_ROOT/notes.txt" 2>/dev/null) $([ -e "$WGS_BACKUP_ROOT/wg-shield-backup.zip" ] && echo yes || echo no)"
+    rm -rf "$WGS_BACKUP_ROOT"
+    # log: a line count, a bad count (40 lines), clear
+    lg="$WGS_DATA/logs/wg-shield.log"
+    i=0; while [ "$i" -lt 45 ]; do i=$((i + 1)); echo "2026-01-01 00:00:00 [INFO] filler $i" >> "$lg"; done
+    echo "2026-01-01 00:00:00 [INFO] older log" > "$lg.1"
+    check "log 3: the last 3 lines" 3 "$(ctl log 3 | grep -c .)"
+    check "log x: 40 lines" 40 "$(ctl log x | grep -c .)"
+    check "before clear: an older log file there" yes "$([ -f "$lg.1" ] && echo yes || echo no)"
+    check "log clear" 1 "$(ctl log clear | kv ok)"
+    check "after clear: the older log gone, one line left" "no 1" "$([ -e "$lg.1" ] && echo yes || echo no) $(grep -c . "$lg")"
+    check "the line left says the log was cleared" 1 "$(ctl log | grep -c '\[INFO\] log cleared$')"
+    rm -f "$WGS_DL/wg-DB-1.conf"
+fi
+
+
+# one liveness check as the watchdog runs it, with a ping that notes each call in $RUN/pcalls
+cat > "$FAKES/ping-log" <<EOF2
+#!/bin/sh
+echo ping >> "$RUN/pcalls"; exit 0
+EOF2
+chmod 755 "$FAKES/ping-log"
+lcp() {
+    rm -f "$STATE/live_probe_at"
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    WGS_PING="$FAKES/ping-log" $TSH -c '. "$WGS_MODDIR/sh/common.sh"; . "$WGS_MODDIR/sh/tunnels.sh"; . "$WGS_MODDIR/sh/net.sh"; settings_load; live_check; echo "rc=$?"'
+}
+pcalls() { grep -c . "$RUN/pcalls" || :; }   # the cases empty the file first
+
+if want checks_off; then
+    echo "checks_off: Check every Off forgets a no-answer, sends no liveness ping, a recovery ends on the handshake"
+    reset_state
+    conf "$WGS_DL/wg-CO-1.conf" 203.0.113.201:51820
+    ctl import wg-CO-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"; ctl up wg-CO-1 >/dev/null
+    check "precondition: up" up "$(st state)"
+    echo wg-CO-1 > "$STATE/pingable"; echo 100 > "$STATE/alive_at"; echo 200 > "$STATE/dead_at"
+    out=$(ctl set checks off)
+    check "set checks off: the old no-answer is forgotten, no recovery" "up  off off" "$(echo "$out" | sed -n 's/^state=//p') $(echo "$out" | sed -n 's/^recover=//p') $(echo "$out" | sed -n 's/^checks=//p') $(setting CHECKS)"
+    mkdir -p "$WGS_SYSNET/wgs0"; : > "$RUN/pcalls"; echo 300 > "$STATE/dead_at"
+    check "live check with checks off: no ping, a no-answer dropped, the tick runs now" "rc=1 0 no" "$(lcp) $(pcalls) $([ -f "$STATE/dead_at" ] && echo yes || echo no)"
+    printf '%s\n' orig=wg-CO-1 cur=wg-CO-1 step=1 "at=$(cut -d. -f1 /proc/uptime)" tried= done=0 notified=0 "def=$(st default_net)" > "$STATE/heal"
+    date +%s > "$STATE/fake_hs"; ctl status >/dev/null
+    check "checks off: a recovery ends on the handshake alone" "up  1" "$(st state) $(st recover) $(grep -c 'recovery: wg-CO-1 answers again after restart 1' "$WGS_DATA/logs/wg-shield.log")"
+    out=$(ctl set checks 5)
+    check "set checks 5" "5 5" "$(echo "$out" | kv checks) $(setting CHECKS)"
+    check "set checks 7 refused, 30 taken" "1 30" "$(ctl set checks 7 | grep -c '^error=usage: set checks 5|30|off') $(ctl set checks 30 | kv checks)"
+    ctl down >/dev/null; rm -rf "$WGS_SYSNET/wgs0" "$RUN/pcalls"
+fi
+
+
+if want screen_pause; then
+    echo "screen_pause: the Battery profile pings nothing while the screen is off, and at once when it comes on"
+    reset_state
+    cat > "$FAKES/getprop-scr" <<EOF2
+#!/bin/sh
+case "\$1" in sys.boot_completed) echo 1 ;; debug.tracing.screen_state) cat "$RUN/screen" ;; esac
+EOF2
+    chmod 755 "$FAKES/getprop-scr"
+    export WGS_GETPROP="$FAKES/getprop-scr"; echo 2 > "$RUN/screen"
+    conf "$WGS_DL/wg-SP-1.conf" 203.0.113.202:51820
+    ctl import wg-SP-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"; ctl up wg-SP-1 >/dev/null
+    mkdir -p "$WGS_SYSNET/wgs0"; : > "$RUN/pcalls"
+    check "precondition: up, screen on, one ping" "up rc=0 1" "$(st state) $(lcp) $(pcalls)"
+    echo 1 > "$RUN/screen"; : > "$RUN/pcalls"
+    check "Battery, screen off: no ping, noted once in the log" "rc=0 0 yes 1" "$(lcp) $(pcalls) $([ -f "$STATE/live_paused" ] && echo yes || echo no) $(grep -c 'screen off - checks paused (Battery profile)' "$WGS_DATA/logs/wg-shield.log")"
+    lcp >/dev/null
+    check "still off: still no ping, no second log line" "0 1" "$(pcalls) $(grep -c 'screen off - checks paused' "$WGS_DATA/logs/wg-shield.log")"
+    printf '%s\n' orig=wg-SP-1 cur=wg-SP-1 step=1 "at=$(cut -d. -f1 /proc/uptime)" tried= done=0 notified=0 "def=$(st default_net)" > "$STATE/heal"
+    lcp >/dev/null
+    check "screen off, a recovery under way: pinged" 1 "$(pcalls)"
+    rm -f "$STATE/heal"; : > "$RUN/pcalls"
+    echo 2 > "$RUN/screen"
+    check "screen on: pinged at once, the pause note gone, logged" "rc=0 1 no 1" "$(lcp) $(pcalls) $([ -f "$STATE/live_paused" ] && echo yes || echo no) $(grep -c 'screen on - checking the tunnel again' "$WGS_DATA/logs/wg-shield.log")"
+    ctl set profile always >/dev/null; echo 1 > "$RUN/screen"; : > "$RUN/pcalls"
+    check "Always, screen off: pinged" "rc=0 1" "$(lcp) $(pcalls)"
+    ctl set profile battery >/dev/null; ctl down >/dev/null
+    export WGS_GETPROP="$FAKES/getprop"; rm -rf "$WGS_SYSNET/wgs0" "$RUN/pcalls" "$RUN/screen" "$FAKES/getprop-scr"
+fi
+
+
+if want test_stale; then
+    echo "test_stale: what a killed speed test left is removed by the next tick, a running test is left alone"
+    reset_state
+    mkdir -p "$STATE"
+    # what a test leaves while it runs: its link, rules 4990/4991, table 51821, files, lock
+    ip link add wgt0 type veth 2>/dev/null; ip link set wgt0 up
+    ip rule add pref 4990 iif lo to 198.51.100.9/32 lookup 1028
+    ip -6 rule add pref 4990 iif lo to 2001:db8::9/128 lookup 1028
+    ip rule add pref 4991 iif lo oif wgt0 lookup 51821
+    ip route add default dev wgt0 table 51821
+    : > "$STATE/testconf.4242"; echo "QQ|1|2|198.51.100.9" > "$STATE/test.progress"
+    mkdir -p "$STATE/test.lock"; : > "$STATE/test.lock/pid"
+    left() { echo "$(ip link show wgt0 >/dev/null 2>&1 && echo link || echo -) $(ip rule | grep -c '^499[01]:') $(ip -6 rule | grep -c '^4990:') $(ip route show table 51821 | grep -c .) $(find "$STATE" -maxdepth 1 -name 'testconf.*' | grep -c .) $([ -e "$STATE/test.lock" ] && echo lock || echo -) $([ -e "$STATE/test.progress" ] && echo prog || echo -)"; }
+    ctl status >/dev/null
+    check "a test that has not written its pid yet: nothing touched" "link 2 1 1 1 lock prog" "$(left)"
+    sleep 30 & tester=$!
+    echo "$tester" > "$STATE/test.lock/pid"; ctl status >/dev/null
+    check "a test still running: nothing touched" "link 2 1 1 1 lock prog" "$(left)"
+    kill "$tester" 2>/dev/null; wait "$tester" 2>/dev/null
+    ctl status >/dev/null
+    check "the test killed: the next tick removes its link, rules, table, files and lock" "- 0 0 0 0 - -" "$(left)"
+    check "logged" 1 "$(grep -c 'speed test: a stopped test left its interface - removed' "$WGS_DATA/logs/wg-shield.log")"
+    ip link del wgt0 2>/dev/null; while ip rule del pref 4991 2>/dev/null; do :; done; while ip rule del pref 4990 2>/dev/null; do :; done
+    while ip -6 rule del pref 4990 2>/dev/null; do :; done; ip route flush table 51821 2>/dev/null; rm -rf "$STATE/test.lock" "$STATE/test.progress" "$STATE"/testconf.*
+fi
+
+
+if want heal_rank; then
+    echo "heal_rank: the auto-switch tries the same country by the last speed test, fastest first, then the others"
+    reset_state
+    i=0; for n in wg-HR-1 wg-HR-2 wg-HR-3 wg-HR-4 wg-HR-5 wg-NL-9; do i=$((i + 1)); conf "$WGS_DL/$n.conf" "203.0.113.21$i:51820"; ctl import "$n.conf" >/dev/null; done
+    # last test: HR-3 80 ms, HR-4 20 ms, HR-5 failed, NL-9 5 ms; HR-1 and HR-2 untested
+    now=$(date +%s)
+    printf '%s\n' "203.0.113.213|5|80|ok|$now|wg-HR-3" "203.0.113.214|5|20|ok|$now|wg-HR-4" "203.0.113.215|||no_handshake|$now|wg-HR-5" "203.0.113.216|5|5|ok|$now|wg-NL-9" > "$WGS_DATA/speedtest"
+    ctl set autoswitch 1 >/dev/null
+    date +%s > "$STATE/fake_hs"; ctl up wg-HR-1 >/dev/null
+    check "precondition: up" up "$(st state)"
+    echo $(( $(date +%s) - 300 )) > "$STATE/fake_hs"
+    tick_until recover failed 20
+    check "every tunnel tried, then the recovery gives up" failed "$(st recover)"
+    check "order: fastest, slower, untested, failed, then the other country" "wg-HR-4 wg-HR-3 wg-HR-2 wg-HR-5 wg-NL-9" "$(sed -n 's/.*recovery: switching to \([^ ]*\) .*/\1/p' "$WGS_DATA/logs/wg-shield.log" | tr '\n' ' ' | sed 's/ $//')"
+    ctl down >/dev/null; ctl set autoswitch 0 >/dev/null
+fi
+
+
+if want action_toggle; then
+    echo "action_toggle: the manager's Action button turns the tunnel off, then the last one on again; switch NAME is up NAME"
+    reset_state
+    conf "$WGS_DL/wg-AC-1.conf" 203.0.113.221:51820; conf "$WGS_DL/wg-AC-2.conf" 203.0.113.222:51820
+    ctl import wg-AC-1.conf >/dev/null; ctl import wg-AC-2.conf >/dev/null
+    date +%s > "$STATE/fake_hs"; ctl up wg-AC-1 >/dev/null
+    check "precondition: up" up "$(st state)"
+    out=$(ctl switch wg-AC-2)
+    check "switch NAME = up NAME" "wg-AC-2 wg-AC-2 up" "$(echo "$out" | sed -n 's/^tunnel=//p') $(setting ACTIVE) $(st state)"
+    out=$($TSH "$MOD/action.sh" 2>&1)
+    check "Action, on: off, direct connection" "1 1 off wlan0" "$(echo "$out" | grep -c '^Turning the tunnel off') $(echo "$out" | grep -c '^Off - direct connection$') $(st state) $(route_of)"
+    out=$($TSH "$MOD/action.sh" 2>&1)
+    check "Action, off: the last tunnel (not the first) on again" "1 1 up wgs0 wg-AC-2" "$(echo "$out" | grep -c '^Turning the tunnel on') $(echo "$out" | grep -c '^Protected: wg-AC-2 (handshake ') $(st state) $(route_of) $(setting ACTIVE)"
+    ctl down >/dev/null
 fi
 
 echo
