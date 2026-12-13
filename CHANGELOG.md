@@ -19,6 +19,8 @@ Fixes after 2.10 - by [ivangotoy](https://github.com/ivangotoy) (PR #6).
 * **Send a test notification no longer reports a failure for a notification that was shown** - it goes by the post's own result, not by the last log line
 * **Log: a restore writes one line** with the two counts only
 * **No extra work per check with Google Pay around the tunnel off** - the second pass over the routing rules after the payment-server lookup runs only when the setting is on
+* **No routing rule left behind when a network goes** - Android drops a network's table name a moment before its rules; a rule written with that name stopped the whole update, so a rule of the old Wi-Fi stayed until a reboot and every later network change logged a "rules check" warning. A table is now used by its number only, a gone name is never written, and removing old rules no longer depends on it
+* **WebUI: a long message wraps** instead of being cut off with "..."
 * **WebUI: the error banner, the route picture and the message after switching a tunnel on say in words why it is not up** (an invalid tunnel file and what is wrong with it, *no answer*, *no network*)
 * **WebUI: an import that skips a file names the first skipped file and the reason**
 * **WebUI: Copy report says "Report copied" only when it was copied**

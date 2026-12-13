@@ -436,12 +436,18 @@ rules_want() {
     fi
     for _e in $EXTRA; do
         _n=${_e%%:*}; _t=${_e#*:}
+        # its table by number only: a name that tbl_num could not turn into a
+        # number is gone from rt_tables (netd drops it as the network goes) -
+        # ip refuses such a line and its -batch stops there. The network is
+        # going: no 5013/5014 for it, its traffic still goes into the tunnel (5022)
+        case "$_t" in ""|*[!0-9]*) : ;; *)
         for fam in -4 -6; do
             echo "$fam rule add pref 5013 iif lo fwmark $_n/0xffff lookup $_t suppress_prefixlength 0"
             for _u in $_ex; do
                 echo "$fam rule add pref 5014 iif lo fwmark $_n/0xffff uidrange $_u-$_u lookup $_t"
             done
-        done
+        done ;;
+        esac
         echo "-4 rule add pref 5022 iif lo fwmark $_n/0xffff lookup $TABLE"
         echo "-6 rule add pref 5022 iif lo fwmark $_n/0xffff $v6act"
     done
@@ -450,10 +456,29 @@ rules_want() {
 }
 
 # ip_batch FILE - run "-4 rule ..." / "-6 rule ..." lines with one ip
-# process per family (-force: go on after "exists" / "not found")
+# process per family (-force: go on after "exists" / "not found").
+# -force does not go past a table NAME ip does not know: that is a parse
+# error, and ip stops at that line (measured, iproute2-ss171113) - every
+# line after it is lost. Names go to numbers here (rt_tables); a name that
+# is gone (netd drops it with its network): an add line is left out, a del
+# line loses "lookup <name>" (it then takes the rule by its other selectors;
+# rules_apply adds the wanted rules again after its deletes).
 ip_batch() {
-    grep '^-4 ' "$1" | sed 's/^-4 //' > "$1.4"
-    grep '^-6 ' "$1" | sed 's/^-6 //' > "$1.6"
+    awk -v rt="$RT_TABLES" '
+        BEGIN { while ((getline l < rt) > 0) { split(l, f, /[ \t]+/); if (f[1] ~ /^[0-9]+$/ && f[2] != "") n[f[2]] = f[1] } }
+        {
+            for (i = 1; i < NF; i++) if ($i == "lookup") {
+                t = $(i + 1)
+                if (t ~ /^[0-9]+$/ || t == "main" || t == "local" || t == "default") break
+                if (t in n) { $(i + 1) = n[t]; break }
+                if ($3 == "add") next
+                $i = ""; $(i + 1) = ""; $0 = $0; break
+            }
+            print
+        }' "$1" > "$1.n"
+    grep '^-4 ' "$1.n" | sed 's/^-4 //' > "$1.4"
+    grep '^-6 ' "$1.n" | sed 's/^-6 //' > "$1.6"
+    rm -f "$1.n"
     [ -s "$1.4" ] && "$IP" -force -batch "$1.4" >/dev/null 2>&1
     [ -s "$1.6" ] && "$IP" -6 -force -batch "$1.6" >/dev/null 2>&1
     rm -f "$1.4" "$1.6"
@@ -540,12 +565,15 @@ fast_capture() {
     {
         echo "-4 rule add pref 5022 iif lo fwmark $_n/0xffff lookup $TABLE"
         echo "-6 rule add pref 5022 iif lo fwmark $_n/0xffff $_v6"
+        # its table by number only (see rules_want)
+        case "$_t" in *[!0-9]*) : ;; *)
         for fam in -4 -6; do
             echo "$fam rule add pref 5013 iif lo fwmark $_n/0xffff lookup $_t suppress_prefixlength 0"
             for _u in $(cat "$STATE/exempt_uids" 2>/dev/null || echo "$NETSTACK_UID"); do
                 echo "$fam rule add pref 5014 iif lo fwmark $_n/0xffff uidrange $_u-$_u lookup $_t"
             done
-        done
+        done ;;
+        esac
     } > "$_f"
     ip_batch "$_f"
     cat "$_f" >> "$STATE/rules.fast"

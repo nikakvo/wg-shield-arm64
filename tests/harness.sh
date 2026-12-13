@@ -3153,6 +3153,35 @@ if want gpay_pass; then
     rm -rf "$RUN/gx"
 fi
 
+if want gone_table; then
+    echo "gone_table: a table name netd already dropped never stops the rules batch"
+    reset_state
+    conf "$WGS_DL/wg-GT-1.conf" 203.0.113.104:51820
+    ctl import wg-GT-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"
+    ctl up wg-GT-1 >/dev/null
+    gt_rules() { $TSH -c '. "$WGS_MODDIR/sh/common.sh"; . "$WGS_MODDIR/sh/tunnels.sh"; . "$WGS_MODDIR/sh/net.sh"; '"$1"; }
+    # a network that is going: its 16000 rule still named its table, rt_tables
+    # no longer has the name (tbl_num gives the name back)
+    gt_w=$(gt_rules 'DEF=""; T_EPIP=""; EXTRA="0x99:gonetable 0x98:1098"; GPAY_W=""; rules_want 1')
+    check "rules_want: no 5013/5014 with a table name gone, 5022 kept; a numbered one complete" "0 2 2 2" "$(printf '%s\n' "$gt_w" | grep -c 'lookup gonetable') $(printf '%s\n' "$gt_w" | grep -c 'pref 5022 .*fwmark 0x99/') $(printf '%s\n' "$gt_w" | grep -c 'pref 5013 .*fwmark 0x98/0xffff lookup 1098') $(printf '%s\n' "$gt_w" | grep -c 'pref 5022 .*fwmark 0x98/')"
+    # ip_batch: a line with an unknown name first, a good one after it
+    printf '%s\n' "-4 rule add pref 5013 iif lo fwmark 0x97/0xffff lookup gonetable suppress_prefixlength 0" "-4 rule add pref 5022 iif lo fwmark 0x97/0xffff lookup 51820" > "$RUN/gt.batch"
+    gt_rules "ip_batch '$RUN/gt.batch'"
+    check "ip_batch: the add with a gone name left out, the next line still added" "0 1" "$(ip rule | grep -c 'fwmark 0x97/0xffff lookup gonetable') $(ip rule | grep -c '^5022:.*fwmark 0x97/0xffff')"
+    ip rule del pref 5022 fwmark 0x97/0xffff 2>/dev/null
+    # what the phone showed: rules.want still lists a gone network with its
+    # table NAME (rt_tables lost it) and its 5022; the next sync must delete it
+    ip rule add pref 5022 iif lo fwmark 0x99/0xffff lookup 51820
+    printf '%s\n' "-4 rule add pref 5013 iif lo fwmark 0x99/0xffff lookup gonetable suppress_prefixlength 0" "-4 rule add pref 5014 iif lo fwmark 0x99/0xffff uidrange 1073-1073 lookup gonetable" "-4 rule add pref 5022 iif lo fwmark 0x99/0xffff lookup 51820" >> "$STATE/rules.want"
+    : > "$STATE/rules.dirty"
+    gt_warn0=$(grep -c 'rules check' "$WGS_DATA/logs/wg-shield.log")
+    ctl status >/dev/null
+    check "a gone network's 5022 deleted at the next sync, no rules-check warning" "up 0 0" "$(st state) $(ip rule | grep -c 'fwmark 0x99/0xffff') $(( $(grep -c 'rules check' "$WGS_DATA/logs/wg-shield.log") - gt_warn0 ))"
+    ctl down >/dev/null
+    rm -f "$RUN/gt.batch"
+fi
+
 if want speedmerge; then
     echo "speedmerge: speed test results of an address keep its other tunnels; the test lock"
     reset_state

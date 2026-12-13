@@ -244,7 +244,7 @@
 
     footer { position: fixed; bottom: 0; left: 0; right: 0; padding: 4px 12px; padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 4px); background: var(--dim); border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; font-size: 9px; color: var(--muted); gap: 6px; z-index: 100; }
     #foot-info { flex: 1; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 36px); transform: translateX(-50%) translateY(10px); opacity: 0; transition: all .25s; background: #081218; border: 1px solid var(--border); color: var(--text); font-size: 10px; padding: 8px 14px; border-radius: 3px; pointer-events: none; z-index: 200; max-width: 90vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 36px); transform: translateX(-50%) translateY(10px); opacity: 0; transition: all .25s; background: #081218; border: 1px solid var(--border); color: var(--text); font-size: 10px; padding: 8px 14px; border-radius: 3px; pointer-events: none; z-index: 200; max-width: 90vw; width: max-content; white-space: normal; overflow-wrap: anywhere; text-align: center; line-height: 1.4; }
     .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
     .toast.ok { border-color: var(--acc-a); color: var(--acc); } .toast.err { border-color: rgba(255,77,106,.5); color: var(--red); }
     button { transition: transform .08s, filter .08s; }
