@@ -369,7 +369,7 @@
         <label class="sw" id="sw-ks"><input type="checkbox" id="cb-ks" onchange="setKs(this)"><i></i></label>
       </div>
       <div class="row">
-        <div class="rn"><b>Kill switch on error</b><span>Off (default): when the tunnel cannot be built at all (its file is gone or invalid, the kernel or the tool refuses it) the phone goes direct, and the banner says why. On: no internet then either, like a tunnel that is down - until the tunnel works, you switch another one on, or turn the tunnel off. Needs the kill switch on. Off, pause and a VPN app never block.</span></div>
+        <div class="rn"><b>Kill switch on error</b><span>Off (default): when the tunnel cannot be built at all (its file is gone or invalid, the kernel has no WireGuard, or no AmneziaWG for an AmneziaWG tunnel, the tool refuses it or is missing, its server address is IPv6 and the network has no IPv6 or IPv6 is off on the phone) the phone goes direct, and the banner says why. On: no internet then either, like a tunnel that is down - until the tunnel works, you switch another one on, or turn the tunnel off. Needs the kill switch on. Off, pause and a VPN app never block.</span></div>
         <label class="sw" id="sw-ke"><input type="checkbox" id="cb-ke" onchange="setOpt(this, 'ks_error', 'Kill switch on error')"><i></i></label>
       </div>
       <div class="row">
@@ -610,7 +610,7 @@ function fmtBytes(b) {
 }
 function netName(n) { return !n ? 'none' : /^wlan/.test(n) ? 'Wi-Fi' : /^rmnet|^ccmni|^v4-rmnet/.test(n) ? 'Mobile' : n; }
 let _toastTimer = null;
-function toast(msg, type) { const t = $('toast'); t.textContent = msg; t.className = 'toast show ' + (type || ''); clearTimeout(_toastTimer); _toastTimer = setTimeout(() => { t.className = 'toast'; }, 2600); }
+function toast(msg, type, ms) { const t = $('toast'); t.textContent = msg; t.className = 'toast show ' + (type || ''); clearTimeout(_toastTimer); _toastTimer = setTimeout(() => { t.className = 'toast'; }, ms || 2600); }
 setInterval(() => { $('clock').textContent = new Date().toTimeString().slice(0, 8); }, 1000);
 
 // two-tap confirm for destructive buttons ("Sure?")
@@ -656,6 +656,11 @@ const REASON = {
   tunnel_missing: 'the tunnel file is missing',
   endpoint_needs_ipv6: 'the server address is IPv6 - this network has no IPv6, or IPv6 is off on this phone',
 };
+// status reason= in words; invalid_tunnel carries what is wrong after ": "
+function reasonText(r) {
+  const s = String(r == null ? '' : r), m = s.match(/^invalid_tunnel: (.*)$/);
+  return REASON[s] || (m ? 'the tunnel file is invalid: ' + m[1] : s);
+}
 // what self-healing is doing (status recover= / recover_from=)
 function healText(st) {
   const r = st.recover || '', from = esc(st.recover_from || st.tunnel);
@@ -679,7 +684,7 @@ function renderBanner(st) {
       if (st.reason === 'user') setBanner('b-warn', `Paused · direct connection · back in ${fmtDur(st.pause_left)}`);
       else setBanner('b-warn', 'Paused · another VPN is connected (' + esc(st.android_vpn || 'app') + ') - back when it disconnects');
       break;
-    case 'error': setBanner('b-error', (errBlock(st) ? 'Error - no internet (kill switch): ' : 'Error - direct connection: ') + esc(REASON[st.reason] || st.reason)); break;
+    case 'error': setBanner('b-error', (errBlock(st) ? 'Error - no internet (kill switch): ' : 'Error - direct connection: ') + esc(reasonText(st.reason))); break;
     case 'off': setBanner('b-idle', 'Off · your normal connection' + (st.t.length ? ' - switch a tunnel on in Tunnels' : ' - import tunnels in Tunnels')); break;
     default: setBanner('b-idle', 'Waiting for the watchdog…');
   }
@@ -698,7 +703,8 @@ function renderRoute(st) {
     case 'down':
       if (ks(st)) { set('rn-ph', 'on'); set('rn-tun', 'warn'); set('rn-net', 'off'); setL('rl-1', 'cut'); setL('rl-2', ''); }
       else { set('rn-ph', 'warn'); set('rn-tun', 'off'); set('rn-net', 'warn'); setL('rl-1', 'plain'); setL('rl-2', 'plain'); }
-      $('rn-tun2').textContent = 'no handshake'; break;
+      // handshakes but no answer through it, no handshake, or no network (status reason)
+      $('rn-tun2').textContent = st.reason === 'no_answer' ? 'no answer' : st.reason === 'no_network' ? 'no network' : 'no handshake'; break;
     case 'paused': case 'error': case 'off':
       set('rn-ph', st.state === 'off' ? '' : 'warn'); set('rn-tun', 'off'); set('rn-net', st.state === 'off' ? '' : 'warn');
       setL('rl-1', 'plain'); setL('rl-2', 'plain');
@@ -1018,10 +1024,11 @@ let _pollAgain_res = null;
 async function toggleTunnel(cb, name) {
   const sw = cb.closest('.sw'); sw.classList.add('busy'); _tunBusy = true;
   try {
+    // the state after up, its status reason in words as the banner has it
     const r = parseKV(await ctl(cb.checked ? 'up ' + q(name) : 'down', 30000));
     if (r.ok !== '1') toast(r.error || 'Failed', 'err');
     else if (!cb.checked) toast('Tunnel off - normal connection', 'ok');
-    else toast(r.state === 'up' ? name + ' connected' : name + ': ' + (r.state === 'handshaking' ? 'connecting…' : r.state + (r.reason ? ' (' + r.reason + ')' : '')), r.state === 'up' || r.state === 'handshaking' ? 'ok' : 'err');
+    else toast(r.state === 'up' ? name + ' connected' : name + ': ' + (r.state === 'handshaking' ? 'connecting…' : r.state + (r.reason ? ' (' + (r.state === 'error' ? reasonText(r.reason) : r.reason.replace(/_/g, ' ')) + ')' : '')), r.state === 'up' || r.state === 'handshaking' ? 'ok' : 'err');
   } finally { sw.classList.remove('busy'); _tunBusy = false; _tunSig = ''; await poll(); }
 }
 async function delTunnel(b, name) {
@@ -1106,12 +1113,21 @@ async function loadFiles() {
 let FILES = [];
 // ctl files row: size|mtime|configs|name - the name last, it may contain "|"
 function fileRow(line) { const f = String(line).split('|'); return { size: f[0], mtime: f[1], n: f[2], name: f.slice(3).join('|') }; }
+// import's first "skipped=<file> reason=<why>" line as "<file>: <why>", cut short
+// (parseKV keeps only the last skipped=, the count)
+function firstSkip(text) {
+  const l = String(text || '').split('\n').find(x => /^skipped=.* reason=/.test(x)); if (!l) return '';
+  const i = l.indexOf(' reason='), cut = (s, n) => s.length > n ? s.slice(0, n - 1) + '…' : s;
+  return cut(l.slice(8, i), 40) + ': ' + cut(l.slice(i + 8), 120);
+}
 async function importFile(b) {
   const name = FILES[num(b.dataset.i)]; if (!name) return;
-  const r = parseKV(await ctl('import ' + q(name), 60000));
-  const done = num(r.imported), skip = num(r.skipped);
-  if (r.ok === '1') toast(`Imported ${done}` + (skip ? `, skipped ${skip} (see Log)` : '') + ' - delete the file now', 'ok');
-  else toast(r.error || (skip ? `Nothing imported: ${skip} skipped (see Log)` : 'Import failed'), 'err');
+  const out = await ctl('import ' + q(name), 60000), r = parseKV(out);
+  const done = num(r.imported), skip = num(r.skipped), why = firstSkip(out);
+  const sk = !why ? 'see Log' : skip > 1 ? why + ' - all in Log' : why;
+  const ms = why ? 8000 : 0;   // a reason takes longer to read
+  if (r.ok === '1') toast(`Imported ${done}` + (skip ? `, skipped ${skip} (${sk})` : '') + ' - delete the file now', 'ok', ms);
+  else toast(r.error || (skip ? `Nothing imported: ${skip} skipped (${sk})` : 'Import failed'), 'err', ms);
   _tunSig = ''; await poll(); await loadFiles();
 }
 async function delFile(b) {
@@ -1197,8 +1213,10 @@ function copyDiag() {
 }
 function fallbackCopy(t, done) {
   const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select();
-  try { document.execCommand('copy'); done(); } catch (e) { toast('Copy failed - select the text by hand', 'err'); }
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { /* ok stays false */ }
   ta.remove();
+  if (ok) done(); else toast('Copy failed - select the text by hand', 'err');
 }
 
 // ── Exit address (on demand only) ───────────────────────────────────────
@@ -1224,12 +1242,13 @@ const LVL = { INFO: true, WARN: true, ERROR: true };
 let LOGTXT = '';
 function toggleLvl(b) { LVL[b.dataset.l] = !LVL[b.dataset.l]; b.classList.toggle('on', LVL[b.dataset.l]); drawLog(); }
 let _logGen = 0;   // a load that started before Clear must not bring the old lines back
-async function loadLog() { const g = _logGen; const t = await ctl('log 300', 15000); if (g !== _logGen) return; LOGTXT = t; drawLog(); }
+// a read that gets no answer keeps what is shown (the Log tab asks every 6 s)
+async function loadLog() { const g = _logGen; const t = await ctl('log 300', 15000).catch(() => null); if (t === null || g !== _logGen) return; LOGTXT = t; drawLog(); }
 async function clearLog(b) {
   if (!armed(b)) return;
   _logGen++;
   const r = parseKV(await ctl('log clear', 15000));
-  if (r.ok === '1') { _logGen++; await loadLog(); toast('Log cleared', 'ok'); }
+  if (r.ok === '1') { _logGen++; LOGTXT = ''; drawLog(); toast('Log cleared', 'ok'); await loadLog(); }
   else toast(r.error || 'Could not clear the log', 'err');
 }
 function drawLog() {

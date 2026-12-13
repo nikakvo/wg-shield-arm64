@@ -1,1 +1,7 @@
 tests/.run/
+# build.sh: the binaries and the downloaded sources (folders, .part folders, tarballs)
+/out/
+/wireguard-tools-*/
+/amneziawg-tools-*/
+/wireguard-tools-*.tar.gz
+/amneziawg-tools-*.tar.gz

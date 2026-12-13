@@ -19,6 +19,7 @@ tun_parse() {
     _out=$(tr -d '\r' 2>/dev/null < "$1" | awk '
     function trim(s) { gsub(/[ \t]/, "", s); return s }
     /^[ \t]*[#;]/ { next }
+    { sub(/#.*/, "") }
     /^[ \t]*\[/ {
         s = tolower(trim($0))
         if (s == "[interface]") { sec = "i"; ni++ } else if (s == "[peer]") { sec = "p"; np++ } else sec = "x"
@@ -179,11 +180,12 @@ tun_setconf() {
     tr -d '\r' 2>/dev/null < "$1" | awk -v addka="$( [ -z "$T_KA" ] && echo 1 || echo 0 )" -v ep="$3" '
         {
             line = $0; sub(/^[ \t]+/, "", line); k = line
+            if (line ~ /^;/) next
             if (index(k, "=") > 0) { k = substr(k, 1, index(k, "=") - 1); gsub(/[ \t]/, "", k); k = tolower(k) }
             if (k == "endpoint" && ep != "") { print "Endpoint = " ep; next }
             if (k == "address" || k == "dns" || k == "mtu" || k == "table" || k == "preup" || k == "postup" || k == "predown" || k == "postdown" || k == "saveconfig") next
             print line
-            h = line; gsub(/[ \t]/, "", h)
+            h = line; sub(/#.*/, "", h); gsub(/[ \t]/, "", h)
             if (tolower(h) == "[peer]" && addka == "1") print "PersistentKeepalive = 25"
         }' > "$2" )
 }
@@ -248,10 +250,12 @@ _le() {
     done
 }
 
-# zip_store OUT DIR NAME... - stored zip of DIR/NAME files (names: [A-Za-z0-9._-])
+# zip_store OUT DIR NAME... - stored zip of DIR/NAME files (names: [A-Za-z0-9._-]).
+# The entry list it reads back goes into shell arithmetic, so it is kept in DIR
+# (root-only), never next to OUT: OUT is in shared storage, where apps write
 zip_store() {
     _zo=$1; _zd=$2; shift 2
-    _zl="$_zo.list"; : > "$_zo" || return 1; : > "$_zl"
+    _zl="$_zd/.zip_store.list"; : > "$_zo" || return 1; : > "$_zl" || return 1
     set -- $(date '+%Y %m %d %H %M %S') "$@"
     _zY=$1; _zM=${2#0}; _zD=${3#0}; _zh=${4#0}; _zm=${5#0}; _zs=${6#0}; shift 6
     _F=""; _le $(( (_zh << 11) | (_zm << 5) | (_zs / 2) )) 2; _le $(( ((_zY - 1980) << 9) | (_zM << 5) | _zD )) 2
@@ -282,7 +286,7 @@ zip_store() {
     rm -f "$_zl"
 }
 
-bk_fix() {  # leftovers: an interrupted backup, the folder of 2.6-test1
+bk_fix() {  # leftovers: an interrupted backup (the .list: older versions), the folder of 2.6-test1
     rm -f "$BACKUP_ROOT/.wg-shield-backup.zip.tmp" "$BACKUP_ROOT/.wg-shield-backup.zip.tmp.list" 2>/dev/null
 }
 bk_count() { if [ -f "$BKZIP" ]; then _bk_unzip -l "$BKZIP" 2>/dev/null | grep -cE '\.conf$'; else echo 0; fi; }
@@ -347,7 +351,7 @@ bk_restore() {
     mkdir -p "$TUNDIR"; chmod 700 "$DATA" "$TUNDIR"
     _br="$STATE/restore.$$"; rm -rf "$_br"; mkdir -p "$_br"; chmod 700 "$_br"
     _bk_unzip -o -q "$BKZIP" -d "$_br" >/dev/null 2>&1
-    _br_ok=0; _br_bad=0; _br_names=""
+    _br_ok=0; _br_bad=0; _br_names=""; _ti_seen=""
     # one file per line: names with spaces stay whole, nothing is globbed;
     # a path with a line break is left out (see tun_import)
     _br_ifs=$IFS; IFS='
@@ -375,7 +379,11 @@ bk_restore() {
     [ "$_br_ok" -gt 0 ]
 }
 
-# tun_import_one FILE -> prints result line, returns 0 imported / 1 skipped
+# tun_import_one FILE -> prints result line, returns 0 imported / 1 skipped.
+# _ti_seen: the names this import (tun_import, bk_restore) has written so far -
+# a later file whose name comes out the same ("a+b.conf" and "a=b.conf",
+# a/BG.conf and b/BG.conf, names cut at 40 characters) is skipped, it would
+# replace the one just imported; a tunnel there before the import is replaced
 tun_import_one() {
     src=$1
     base=${src##*/}
@@ -389,12 +397,25 @@ tun_import_one() {
         wlog WARN "import: $base skipped - $T_ERR"
         return 1
     fi
+    case " $_ti_seen " in
+        *" $name "*)
+            printf '%s\n' "skipped=$base reason=another file of this import is imported as $name"
+            wlog WARN "import: $base skipped - another file of this import is imported as $name"
+            return 1 ;;
+    esac
     dst="$TUNDIR/$name.conf"
     what=imported; [ -f "$dst" ] && what=replaced
     # a copy that failed midway holds (part of) the private key: removed
     ( umask 077; cp -f "$src" "$dst.tmp.$$" ) && chmod 600 "$dst.tmp.$$" && mv -f "$dst.tmp.$$" "$dst" || { rm -f "$dst.tmp.$$"; printf '%s\n' "skipped=$base reason=cannot-write"; return 1; }
     # a speed test result of another server address is not this tunnel's (sh/speed.sh)
     if command -v test_moved >/dev/null 2>&1; then test_moved "$name" "$T_EPIP"; fi
+    # "answered a ping" (sh/recover.sh tun_pingable) was the old file's server:
+    # the new one has to answer once itself before no answer counts as dead
+    if grep -qxF -e "$name" "$STATE/pingable" 2>/dev/null; then
+        grep -vxF -e "$name" "$STATE/pingable" > "$STATE/pingable.tmp.$$"
+        mv -f "$STATE/pingable.tmp.$$" "$STATE/pingable" || rm -f "$STATE/pingable.tmp.$$"
+    fi
+    _ti_seen="$_ti_seen $name"
     echo "$what=$name endpoint=$T_EP type=$T_TYPE${T_WARN:+ notes=$(echo "$T_WARN" | tr ' ' ';')}"
     wlog INFO "tunnel $name $what (endpoint $T_EP, $T_TYPE)${T_WARN:+ - notes: $T_WARN}"
     return 0
@@ -402,7 +423,7 @@ tun_import_one() {
 
 # tun_import PATH (.zip export from the WireGuard app, or one .conf)
 tun_import() {
-    p=$1; ok=0; bad=0
+    p=$1; ok=0; bad=0; _ti_seen=""
     [ -f "$p" ] || { echo "ok=0"; printf '%s\n' "error=file not found: $p"; return 1; }
     mkdir -p "$TUNDIR"; chmod 700 "$DATA" "$TUNDIR"
     case "$p" in

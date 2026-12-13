@@ -68,6 +68,16 @@ set_locked() {
     settings_save || fail "cannot write $CONF"
 }
 tick_locked() { wgs_tick; lock_release; }
+# drop_key_copies - with the lock held: the copies of a private key that an
+# import, backup, restore or tunnel load stopped midway left (all written
+# under this lock, so none is in use); a tunnel whose name holds
+# ".conf.tmp." ends in .conf and stays
+drop_key_copies() {
+    rm -rf "$STATE"/import.* "$STATE"/setconf.* "$STATE"/bk.* "$STATE"/bkv.* "$STATE"/restore.*
+    for f in "$TUNDIR"/*.conf.tmp.*; do
+        case "$f" in *.conf) ;; *) rm -f "$f" ;; esac
+    done
+}
 
 [ "$(id -u)" = 0 ] || fail "run as root: su -c '/system/bin/sh $MODDIR/ctl.sh $*'"
 mkdir -p "$STATE" "$TUNDIR"; chmod 700 "$DATA" "$TUNDIR" 2>/dev/null
@@ -271,7 +281,11 @@ case "$cmd" in
         if [ "$S_ACTIVE" = "$1" ]; then S_ACTIVE=""; fi
         [ "$S_LAST" = "$1" ] && S_LAST=""
         settings_save || fail "cannot write $CONF"
+        # a recovery that switched away from this tunnel would go back to it
+        # when nothing else helps (sh/recover.sh heal_next): it starts over
+        grep -qxF -e "orig=$1" "$STATE/heal" 2>/dev/null && rm -f "$STATE/heal"
         rm -f "$(tun_file "$1")"
+        drop_key_copies
         fav_has "$1" && fav_del "$1"
         wlog INFO "ctl: tunnel $1 removed"
         tick_locked; echo "removed=$1"; print_status
@@ -285,6 +299,7 @@ case "$cmd" in
         rm -f "$STATE/pause_until" "$STATE/heal"
         for f in "$TUNDIR"/*.conf; do [ -f "$f" ] && rm -f "$f"; done
         rm -f "$FAVS"
+        drop_key_copies
         ra_left=0
         for f in "$TUNDIR"/*.conf; do [ -f "$f" ] && ra_left=$((ra_left + 1)); done
         [ "$ra_left" = 0 ] || fail "$ra_left tunnel(s) could not be deleted"
@@ -306,7 +321,8 @@ case "$cmd" in
         lock_release
         err=$(printf '%s\n' "$out" | sed -n 's/^error=//p')
         [ -z "$err" ] || fail "$err"
-        wlog INFO "ctl: restore from $BKZIP - $(printf '%s\n' "$out" | sed -n 's/^imported=//p') imported, $(printf '%s\n' "$out" | sed -n 's/^skipped=//p') skipped"
+        # the counts only: the output also holds a line per file (imported=<name> ..., skipped=<file> reason=...)
+        wlog INFO "ctl: restore from $BKZIP - $(printf '%s\n' "$out" | sed -n 's/^imported=\([0-9][0-9]*\)$/\1/p') imported, $(printf '%s\n' "$out" | sed -n 's/^skipped=\([0-9][0-9]*\)$/\1/p') skipped"
         if [ "$rc" = 0 ]; then echo "ok=1"; else echo "ok=0"; echo "error=nothing imported (see Log)"; fi
         printf '%s\n' "$out"
         exit "$rc"
@@ -499,8 +515,7 @@ case "$cmd" in
         ;;
     notifytest)
         settings_load; S_NOTIFY=1
-        notify "Test notification - this is how WG Shield tells you when a tunnel could not be fixed."
-        if tail -n 1 "$LOG" 2>/dev/null | grep -q 'notification: Test'; then echo "ok=1"; else fail "the notification could not be posted (see Log)"; fi
+        if notify "Test notification - this is how WG Shield tells you when a tunnel could not be fixed."; then echo "ok=1"; else fail "the notification could not be posted (see Log)"; fi
         ;;
     files)
         echo "ok=1"

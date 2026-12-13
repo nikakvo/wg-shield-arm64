@@ -232,16 +232,18 @@ settings_save() {
 
 # ---- lock (mkdir + pid, stale takeover) ---------------------------------------
 lock_try() {
+    # _li _lp _lm, not plain names: callers keep values of their own across
+    # the wait (ctl.sh pause keeps the minutes in m)
     mkdir -p "$STATE"
     if mkdir "$STATE/lock" 2>/dev/null; then echo $$ > "$STATE/lock/pid"; return 0; fi
-    i=$(stat -c %i "$STATE/lock" 2>/dev/null)
-    p=$(cat "$STATE/lock/pid" 2>/dev/null)
-    if [ -n "$p" ]; then
-        kill -0 "$p" 2>/dev/null && return 1
+    _li=$(stat -c %i "$STATE/lock" 2>/dev/null)
+    _lp=$(cat "$STATE/lock/pid" 2>/dev/null)
+    if [ -n "$_lp" ]; then
+        kill -0 "$_lp" 2>/dev/null && return 1
     else
         # pid not written yet (holder just created it) unless the dir is old
-        m=$(stat -c %Y "$STATE/lock" 2>/dev/null || echo 0)
-        [ $(( $(epoch_now) - m )) -lt 30 ] && return 1
+        _lm=$(stat -c %Y "$STATE/lock" 2>/dev/null || echo 0)
+        [ $(( $(epoch_now) - _lm )) -lt 30 ] && return 1
     fi
     # the holder is gone. Only one process may take its lock over: mkdir of
     # lock/takeover is atomic. The winner checks that "lock" is still the
@@ -250,11 +252,11 @@ lock_try() {
     # replaces it. A takeover left behind by a process that died in the
     # middle is cleared after 30 s.
     if ! mkdir "$STATE/lock/takeover" 2>/dev/null; then
-        m=$(stat -c %Y "$STATE/lock/takeover" 2>/dev/null || epoch_now)
-        [ $(( $(epoch_now) - m )) -ge 30 ] && rmdir "$STATE/lock/takeover" 2>/dev/null
+        _lm=$(stat -c %Y "$STATE/lock/takeover" 2>/dev/null || epoch_now)
+        [ $(( $(epoch_now) - _lm )) -ge 30 ] && rmdir "$STATE/lock/takeover" 2>/dev/null
         return 1
     fi
-    if [ -n "$i" ] && [ "$(stat -c %i "$STATE/lock" 2>/dev/null)" = "$i" ] && [ "$(cat "$STATE/lock/pid" 2>/dev/null)" = "$p" ]; then
+    if [ -n "$_li" ] && [ "$(stat -c %i "$STATE/lock" 2>/dev/null)" = "$_li" ] && [ "$(cat "$STATE/lock/pid" 2>/dev/null)" = "$_lp" ]; then
         rm -rf "$STATE/lock"
         if mkdir "$STATE/lock" 2>/dev/null; then echo $$ > "$STATE/lock/pid"; return 0; fi
     else
