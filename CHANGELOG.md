@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.10.1
 
-Fixes after 2.10.
+Fixes after 2.10 - by [ivangotoy](https://github.com/ivangotoy) (PR #6).
 
 * **Google Pay: the tunnel follows a network change at once** - the payment-server lookup ran before the routing moved to the new network and waited its full deadline through a dead tunnel, so after Wi-Fi went the phone had no internet for several seconds (Android's Private DNS check of mobile data could fail in that gap). The lookup now runs after the routing is updated
 * **Google Pay around the tunnel works in a second user or second space too** - rule 5015 is made for Play services' uid in every user, not only the main user's
@@ -18,13 +18,13 @@ Fixes after 2.10.
 * **Speed test: a tunnel switched on during the test is not loaded a second time with its key**, and **a tunnel imported again on another server while a test runs loses the old server's result**
 * **Send a test notification no longer reports a failure for a notification that was shown** - it goes by the post's own result, not by the last log line
 * **Log: a restore writes one line** with the two counts only
+* **No extra work per check with Google Pay around the tunnel off** - the second pass over the routing rules after the payment-server lookup runs only when the setting is on
 * **WebUI: the error banner, the route picture and the message after switching a tunnel on say in words why it is not up** (an invalid tunnel file and what is wrong with it, *no answer*, *no network*)
 * **WebUI: an import that skips a file names the first skipped file and the reason**
 * **WebUI: Copy report says "Report copied" only when it was copied**
 * **WebUI: Log Clear confirms even when the lines cannot be read again at once**, and a log read that gets no answer keeps what is shown
 * README and Help: every reason for *Error* is named; what rule 5000 sends outside the tunnel (every connection to the tunnel server's own address); *Kill switch on error* names Google Pay around the tunnel
 * `.gitignore`: the binaries and downloaded sources of `build.sh`
-* Test harness: cases for the fixes above
 
 ---
 

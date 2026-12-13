@@ -1404,8 +1404,9 @@ wgs_tick() {
             # still pointed at the old network, the lookups hung for the whole
             # deadline and the tunnel stayed dead that long after Wi-Fi went
             # (Android's Private DNS check of mobile data failed in that gap).
-            # Their rules (5015) follow in a second, cheap rules_sync.
-            if [ "$ST_STATE" = up ]; then
+            # Their rules (5015) follow in a second, cheap rules_sync - only
+            # with Google Pay on (off: nothing to look up, no second pass)
+            if [ "$ST_STATE" = up ] && [ "$S_GPAY" = 1 ]; then
                 gpay_refresh
                 rules_sync "$capture" || return 2
             fi

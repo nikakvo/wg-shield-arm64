@@ -3129,6 +3129,30 @@ EOF
     rm -rf "$RUN/gu"
 fi
 
+if want gpay_pass; then
+    echo "gpay_pass: a tick with the tunnel up makes a second rules pass only with Google Pay on"
+    reset_state
+    # rules_sync reads "ip -6 rule" once (rules_sig): this ip counts those reads
+    mkdir -p "$RUN/gx"
+    printf '#!/bin/sh\necho "package:com.google.android.gms uid:10123"\n' > "$RUN/gx/pm"
+    printf '%s\n' '#!/bin/sh' 'for a; do :; done' '[ "$a" = payments-pa.googleapis.com ] || exit 1' \
+        'echo "PING $a (192.0.2.40) from 10.2.0.2 wgs0: 56(84) bytes of data."' 'exit 1' > "$RUN/gx/ping"
+    printf '%s\n' '#!/bin/sh' "[ \"\$*\" = '-6 rule' ] && echo x >> \"$RUN/gx/n\"" "exec \"$WGS_IP\" \"\$@\"" > "$RUN/gx/ip"
+    chmod 755 "$RUN/gx/pm" "$RUN/gx/ping" "$RUN/gx/ip"
+    gx() { WGS_PM="$RUN/gx/pm" WGS_PING="$RUN/gx/ping" $TSH "$MOD/ctl.sh" "$@"; }
+    gxn() { : > "$RUN/gx/n"; WGS_IP="$RUN/gx/ip" gx status >/dev/null 2>&1; grep -c . "$RUN/gx/n"; }
+    conf "$WGS_DL/wg-GX-1.conf" 203.0.113.103:51820
+    ctl import wg-GX-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"
+    gx up wg-GX-1 >/dev/null; gxn >/dev/null
+    gx_off=$(gxn)
+    gx set gpay 1 >/dev/null; gxn >/dev/null
+    gx_on=$(gxn)
+    check "up, a steady tick: one more rules pass with Google Pay on than off" "up 1" "$(st state) $((gx_on - gx_off))"
+    gx set gpay 0 >/dev/null; gx down >/dev/null
+    rm -rf "$RUN/gx"
+fi
+
 if want speedmerge; then
     echo "speedmerge: speed test results of an address keep its other tunnels; the test lock"
     reset_state
