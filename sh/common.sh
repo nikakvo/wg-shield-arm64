@@ -234,8 +234,12 @@ settings_save() {
 lock_try() {
     # _li _lp _lm, not plain names: callers keep values of their own across
     # the wait (ctl.sh pause keeps the minutes in m)
+    # LOCK_NEW=1 between mkdir and the pid in it: a TERM right there left a
+    # lock nobody owned, busy for 30 s (service.sh wd_stop removes it)
     mkdir -p "$STATE"
-    if mkdir "$STATE/lock" 2>/dev/null; then echo $$ > "$STATE/lock/pid"; return 0; fi
+    LOCK_NEW=1
+    if mkdir "$STATE/lock" 2>/dev/null; then echo $$ > "$STATE/lock/pid"; LOCK_NEW=0; return 0; fi
+    LOCK_NEW=0
     _li=$(stat -c %i "$STATE/lock" 2>/dev/null)
     _lp=$(cat "$STATE/lock/pid" 2>/dev/null)
     if [ -n "$_lp" ]; then
@@ -258,7 +262,9 @@ lock_try() {
     fi
     if [ -n "$_li" ] && [ "$(stat -c %i "$STATE/lock" 2>/dev/null)" = "$_li" ] && [ "$(cat "$STATE/lock/pid" 2>/dev/null)" = "$_lp" ]; then
         rm -rf "$STATE/lock"
-        if mkdir "$STATE/lock" 2>/dev/null; then echo $$ > "$STATE/lock/pid"; return 0; fi
+        LOCK_NEW=1
+        if mkdir "$STATE/lock" 2>/dev/null; then echo $$ > "$STATE/lock/pid"; LOCK_NEW=0; return 0; fi
+        LOCK_NEW=0
     else
         rmdir "$STATE/lock/takeover" 2>/dev/null
     fi
@@ -394,14 +400,15 @@ layout_migrate() {
 module_desc() {  # keep the manager's description line in sync with the state
     prop="$MODDIR/module.prop"
     [ -w "$prop" ] || return 0
-    case "$ST_STATE" in
+    if [ "$ST_REASON" = suspended ]; then d="🟡 Mobile data suspended (phone call?) · $ST_TUNNEL"
+    else case "$ST_STATE" in
         up) d="🟢 Protected · $ST_TUNNEL$( [ "$ST_TYPE" = amneziawg ] && echo ' (AmneziaWG)')" ;;
         handshaking) if [ "$ST_REASON" = recovering ]; then d="🟡 Recovering ($ST_RECOVER) · $ST_TUNNEL"; else d="🟡 Connecting · $ST_TUNNEL$( [ "$ST_TYPE" = amneziawg ] && echo ' (AmneziaWG)')"; fi ;;
         down) if [ "$S_KILLSWITCH" = 1 ]; then d="🔴 Tunnel down · internet blocked (kill switch)"; else d="🔴 Tunnel down · direct connection"; fi ;;
         paused) if [ "$ST_REASON" = user ]; then d="⏸️ Paused · direct connection"; else d="⏸️ Paused · another VPN is active"; fi ;;
         error) if [ "$ST_BLOCK" = 1 ]; then d="⚠️ Error: $ST_REASON · internet blocked (kill switch)"; else d="⚠️ Error: $ST_REASON · direct connection"; fi ;;
         *) d="⚪ Off · direct connection" ;;
-    esac
+    esac; fi
     line="description=Always-on kernel WireGuard / AmneziaWG tunnel without an app, with kill switch. Status: $d"
     grep -qxF "$line" "$prop" 2>/dev/null && return 0
     tmp="$prop.tmp.$$"

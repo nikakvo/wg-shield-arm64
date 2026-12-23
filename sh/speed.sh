@@ -178,6 +178,8 @@ test_run() {
     _sbox=$1
     settings_load; detect_net
     [ -n "$DEF" ] || { echo "ok=0"; echo "error=no network - connect to Wi-Fi or mobile data first"; return 1; }
+    # every server would come out as "no handshake" and go last in Auto-switch
+    net_suspended && { echo "ok=0"; echo "error=mobile data is suspended (a phone call on the other SIM?) - try again when it is back"; return 1; }
     FAVLIST=$(fav_names)
     # every tunnel file as it is now: one imported again while the test runs
     # (import and restore do not wait for it) is found by its checksum at the

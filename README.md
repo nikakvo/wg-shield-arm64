@@ -2,7 +2,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/ARM64-only-7dd3fc?style=flat-square" />
-  <img src="https://img.shields.io/badge/v2.10.1-blue?style=flat-square" />
+  <img src="https://img.shields.io/badge/v2.10.2-blue?style=flat-square" />
   <img src="https://img.shields.io/badge/SukiSU%20%2F%20KernelSU%20%2F%20Magisk-compatible-brightgreen?style=flat-square" />
   <img src="https://img.shields.io/badge/WireGuard%20%2B%20AmneziaWG-kernel-7dd3fc?style=flat-square" />
   <img src="https://img.shields.io/badge/WebUI-built%20in-7dd3fc?style=flat-square" />
@@ -36,7 +36,7 @@ Android sees no VPN - no key icon, no `VpnService`, nothing an app can detect or
 - **Backup and restore** - one tap saves every tunnel (and your stars) to `/storage/emulated/0/wg-shield/wg-shield-backup.zip`, the same kind of zip the WireGuard app exports; it stays when the module is removed, so a reinstall or a **Clear all** is undone with **Restore**. One backup, a new one replaces it
 - **Speed test** - one tap measures every **server address** in a box: how fast it connects and the ping through it, with the fastest marked. Several "servers" of a VPN provider often run on one machine (same server address, different exit addresses); the test groups them, measures them once and shows that they belong together. It runs on a second, temporary tunnel interface - the tunnel that is on and the kill switch are not touched, nothing is switched for you
 - **Kill switch** - tunnel on but not answering (no handshake for 180 s, WireGuard's own limit) → no internet at all, never the plain connection; from the first second of boot when a tunnel was on
-- **Self-healing** - the tunnel is pinged through itself every 30 s (or 5 s); no answer = noticed within about 40 s (10 s with 5 s), not after WireGuard's 3 minutes. It is restarted twice at once, and with **Auto-switch** on, your other tunnels are tried - the same country first (`wg-BG-14` → other BG tunnels), then any other, never one on a server address that already failed, the fastest by the last speed test first. The kill switch holds the whole time
+- **Self-healing** - the tunnel is pinged through itself every 30 s (or 5 s); no answer = noticed within about 40 s (10 s with 5 s), not after WireGuard's 3 minutes. It is restarted twice at once, and with **Auto-switch** on, your other tunnels are tried - the same country first (`wg-BG-14` → other BG tunnels), then any other, never one on a server address that already failed, the fastest by the last speed test first. The kill switch holds the whole time. While the phone itself suspends mobile data (a call on the other SIM), the tunnel is left alone and goes on after the call
 - **One notification** when the tunnel could not be fixed (or after a switch to another tunnel), saying what was tried - you learn you have no internet without opening the manager
 - **Checks profile: Battery or Always** - Battery (default) checks only while the screen is on and checks at once when it comes on; Always checks day and night (hotspot devices, background apps)
 - **Check every: 5 s, 30 s or Off** - how often the tunnel is pinged (30 s by default); Off sends no check pings and leaves it to WireGuard's 3-minute rule (with Google Pay around the tunnel on, its address lookup still pings, see below)
@@ -139,6 +139,7 @@ Tunnels and settings are kept on update.
 | **Connecting** | Just switched on, waiting for the first handshake (or for a network) |
 | **Recovering** | The tunnel stopped answering - a restart or another tunnel is being tried; the banner says which step |
 | **Checking** | After a restart or a switch: handshake done, waiting for an answer through the tunnel (a few seconds) |
+| **Waiting** | The phone suspended mobile data, usually during a call on the other SIM - the tunnel stays as it is and goes on by itself |
 | **Down** | Nothing answers through the tunnel (or no handshake for 180 s) and self-healing could not fix it - kill switch on: no internet; off: direct until it answers again |
 | **Paused** | You paused it, or a VPN app is connected - direct connection |
 | **Error** | The tunnel cannot be built (file gone or no longer valid, a kernel without WireGuard, an AmneziaWG tunnel on a kernel without AmneziaWG, the `wg` / `awg` tool missing or refusing it, an IPv6 server address with no IPv6 on the network or IPv6 off on the phone) - direct connection, the banner says why. With **Kill switch on error** on (Settings, `ctl.sh set ks_error 1`; off by default) and the kill switch on: no internet, like **Down** - until the tunnel can be built, another one is switched on, or the tunnel is turned off |

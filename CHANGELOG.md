@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.10.2
+
+A phone call on the other SIM no longer upsets the tunnel.
+
+* **Calls with two SIMs: the tunnel waits instead of being changed** - on many phones a call on the SIM that does not carry the mobile data stops the data until you hang up. WG Shield took that for a dead tunnel: it restarted it, switched to another tunnel with *Auto-switch* on, and showed a notification. Now it sees that Android has suspended mobile data and waits: no restart, no switch, no notification, and the same tunnel goes on after the call
+* **WebUI and manager line say what is going on** - *Mobile data paused by the phone (a call?)*, state *Waiting* (status key `reason=suspended`). A speed test is refused during that time, so no server gets a false "no handshake"
+* **No false "routing rules were changed by someone else"** in the log when Wi-Fi goes: Android drops the network's name a moment before its rules, and the same rule then looked different
+* **Restart WG Shield no longer answers "busy" for no reason** - stopping the watchdog at the wrong instant could leave its lock behind for up to 30 seconds
+* Help: what happens to mobile data during a phone call, and what helps
+
+---
+
 ## 2.10.1
 
 Fixes after 2.10 - by [ivangotoy](https://github.com/ivangotoy) (PR #6).

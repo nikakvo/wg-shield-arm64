@@ -111,6 +111,8 @@ wd_stop() {
     rm -rf "$STATE"/*.tmp."$$" "$STATE"/rules.batch."$$".* "$STATE"/fast."$$" "$STATE"/fast."$$".* \
            "$STATE"/setconf."$$" "$CONF".tmp."$$" "$MODDIR"/module.prop.tmp."$$" "$LEGACY_STATE"/status.tmp."$$" 2>/dev/null
     lock_release
+    # stopped between taking the lock and writing its pid (lock_try)
+    [ "$LOCK_NEW" = 1 ] && [ ! -s "$STATE/lock/pid" ] && rm -rf "$STATE/lock"
 }
 trap 'mon_stop' EXIT
 trap 'wd_stop; mon_stop; exit 0' TERM INT
@@ -129,6 +131,8 @@ while :; do
     if [ "$n" -lt "${WGS_FAST:-30}" ]; then t=2; else t=${WGS_TICK:-$TICK}; fi
     # a recovery attempt in progress: every 2 s, so its steps follow quickly
     [ -f "$STATE/heal" ] && ! grep -q '^done=1' "$STATE/heal" 2>/dev/null && t=2
+    # mobile data just back after a call: show the tunnel's handshake soon
+    [ -f "$STATE/resumed_at" ] && t=2
     # between ticks: is the tunnel still answering? (sh/recover.sh live_check,
     # every LIVE_EVERY s) - no answer = tick now, the recovery starts at once
     left=$t

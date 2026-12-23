@@ -101,6 +101,25 @@ net_caps() {
         }'
 }
 
+# net_suspended - 0 when Android has suspended the default network's data (no
+# NOT_SUSPENDED capability): the network stays up with its address and its
+# rules, but carries nothing. Usual reason: a phone call on the other SIM, or
+# a call on 2G. dumpsys without an answer, or without this network: no. A
+# missing word counts only on a system that has used it before
+# ($STATE/susp_known): one that never prints it would look suspended forever
+# and the self-healing would never start.
+net_suspended() {
+    _sn=${NID:-$(cut -d'|' -f2 "$STATE/rules.key" 2>/dev/null)}
+    [ -n "$_sn" ] || { unset _sn; return 1; }
+    _sc=$(net_caps | awk -v n="$(( _sn ))" '$1 == n { print $2; exit }')
+    unset _sn
+    case "&$_sc&" in
+        *"&NOT_SUSPENDED&"*) unset _sc; [ -f "$STATE/susp_known" ] || : > "$STATE/susp_known"; return 1 ;;
+        *"&INTERNET&"*) unset _sc; [ -f "$STATE/susp_known" ]; return $? ;;
+    esac
+    unset _sc; return 1
+}
+
 # nets_classify - uses NETS_ALL DEF; sets
 #   EXTRA     "<netId hex>:<table> ..." other networks to send through the tunnel
 #   NETS_ST   "<table>/<class>,..." for the status file; class = default |
@@ -125,6 +144,7 @@ nets_classify() {
     fi
     if [ "$_run" = 1 ]; then
         _caps=$(net_caps)
+        case "$_caps" in *NOT_SUSPENDED*) [ -f "$STATE/susp_known" ] || : > "$STATE/susp_known" ;; esac
         _body=""
         _oifs=$IFS; IFS='
 '
@@ -582,8 +602,15 @@ fast_capture() {
     unset _k _m _t _n _v6 _u _f
 }
 
+# rules_sig - our rules and routes as they are now, to notice a change made by
+# someone else. Tables by number: `ip` prints a table's name only while it is
+# in rt_tables, and netd drops an interface's name as its network goes - the
+# same rule then read "lookup 1028" instead of "lookup wlan0" and was
+# reported as changed by someone else.
 rules_sig() {
-    { "$IP" rule 2>/dev/null; "$IP" -6 rule 2>/dev/null; } | grep -E '^50[0-9][0-9]:'
+    { "$IP" rule 2>/dev/null; "$IP" -6 rule 2>/dev/null; } | grep -E '^50[0-9][0-9]:' | awk -v rt="$RT_TABLES" '
+        BEGIN { while ((getline l < rt) > 0) { split(l, f, /[ \t]+/); if (f[1] ~ /^[0-9]+$/ && f[2] != "") n[f[2]] = f[1] } }
+        { for (i = 1; i < NF; i++) if ($i == "lookup" && ($(i + 1) in n)) $(i + 1) = n[$(i + 1)]; $1 = $1; print }'
     "$IP" route show table "$TABLE" 2>/dev/null
     "$IP" -6 route show table "$TABLE" 2>/dev/null
 }
@@ -1124,7 +1151,7 @@ teardown() {
     "$IP" -6 route flush table "$TABLE" 2>/dev/null
     "$IP" link del "$IFACE" 2>/dev/null
     rm -f "$STATE/dns.bad" "$STATE/dns6.bad" "$STATE/dns6b.bad" "$STATE/resolve.bad"
-    rm -f "$STATE/loaded" "$STATE/tunnel.info" "$STATE/rules.key" "$STATE/rules.sig" "$STATE/up_since" "$STATE/resolved_at" "$STATE/iftype" "$STATE/last_nets" "$STATE/rules.want" "$STATE/rules.bad" "$STATE/rules.fast" "$STATE/rules.dirty" "$STATE/dead_at" "$STATE/live_probe_at" "$STATE/alive_at" "$STATE/live_paused" "$STATE/dns_srv" "$STATE/dns_fo_fail"
+    rm -f "$STATE/loaded" "$STATE/tunnel.info" "$STATE/rules.key" "$STATE/rules.sig" "$STATE/up_since" "$STATE/resolved_at" "$STATE/iftype" "$STATE/last_nets" "$STATE/rules.want" "$STATE/rules.bad" "$STATE/rules.fast" "$STATE/rules.dirty" "$STATE/dead_at" "$STATE/live_probe_at" "$STATE/alive_at" "$STATE/live_paused" "$STATE/dns_srv" "$STATE/dns_fo_fail" "$STATE/suspended" "$STATE/resumed_at"
 }
 
 # error_blocks - state error, and the user wants the kill switch to hold
@@ -1413,7 +1440,7 @@ wgs_tick() {
                 fi
                 [ -n "$DEF" ] || { [ "$ST_STATE" = up ] || ST_REASON=no_network; }
                 if [ -n "$T_EPHOST" ] && [ -n "$DEF" ]; then
-                    case "$ST_STATE" in down) reresolve ;; esac   # the endpoint key follows below (st_endpoint)
+                    case "$ST_STATE" in down) [ -f "$STATE/suspended" ] || reresolve ;; esac   # the endpoint key follows below (st_endpoint)
                 fi
             fi
             # self-healing (sh/recover.sh): restarts, maybe another tunnel
@@ -1423,7 +1450,9 @@ wgs_tick() {
             st_endpoint
             ST_EPHOST=""; [ -n "$T_EPHOST" ] && ST_EPHOST=$T_EP
             capture=1
-            [ "$S_KILLSWITCH" = 0 ] && [ "$ST_STATE" != up ] && capture=0
+            # (mobile data suspended: nothing gets out either way - the tunnel
+            # keeps the traffic, so none goes around it when data is back)
+            [ "$S_KILLSWITCH" = 0 ] && [ "$ST_STATE" != up ] && [ "$ST_REASON" != suspended ] && capture=0
             nets_classify; ST_NETS=$NETS_ST
             [ "$capture" = 1 ] || EXTRA=""
             rules_sync "$capture" || return 2
@@ -1434,7 +1463,7 @@ wgs_tick() {
             # (Android's Private DNS check of mobile data failed in that gap).
             # Their rules (5015) follow in a second, cheap rules_sync - only
             # with Google Pay on (off: nothing to look up, no second pass)
-            if [ "$ST_STATE" = up ] && [ "$S_GPAY" = 1 ]; then
+            if [ "$ST_STATE" = up ] && [ "$S_GPAY" = 1 ] && [ "$ST_REASON" != suspended ]; then
                 gpay_refresh
                 rules_sync "$capture" || return 2
             fi
@@ -1455,7 +1484,7 @@ wgs_tick() {
         echo "$cur" > "$STATE/last_state"
         case "$ST_STATE" in
             error) if [ "$ST_BLOCK" = 1 ]; then wlog ERROR "state: error ($ST_REASON) - kill switch blocks traffic"; else wlog ERROR "state: error ($ST_REASON) - direct connection"; fi ;;
-            down) wlog WARN "state: down ($ST_REASON)$( [ "$S_KILLSWITCH" = 1 ] && echo ' - kill switch blocks traffic')" ;;
+            down) if [ "$ST_REASON" = suspended ]; then wlog INFO "state: down (suspended) - $ST_TUNNEL"; else wlog WARN "state: down ($ST_REASON)$( [ "$S_KILLSWITCH" = 1 ] && echo ' - kill switch blocks traffic')"; fi ;;
             *) wlog INFO "state: $ST_STATE${ST_REASON:+ ($ST_REASON)}${ST_TUNNEL:+ - $ST_TUNNEL}" ;;
         esac
     fi

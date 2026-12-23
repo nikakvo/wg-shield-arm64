@@ -464,7 +464,8 @@ case "$cmd" in
             wlog INFO "ctl: restart"
             "$IP" link del "$IFACE" 2>/dev/null
             rm -f "$STATE/loaded" "$STATE/heal" "$STATE/rules.key" "$STATE/resolved_at" \
-                  "$STATE/dead_at" "$STATE/live_probe_at" "$STATE/alive_at" "$STATE/live_paused"
+                  "$STATE/dead_at" "$STATE/live_probe_at" "$STATE/alive_at" "$STATE/live_paused" \
+                  "$STATE/suspended" "$STATE/resumed_at"
             lock_release
         else
             rs_busy=1

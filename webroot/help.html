@@ -189,6 +189,7 @@
     <tr><td><span class="pill warn">connecting</span></td><td>Just switched on, waiting for the first handshake (or for a network).</td></tr>
     <tr><td><span class="pill warn">checking</span></td><td>After a restart or a switch the tunnel has a handshake again; WG Shield waits for an answer through it before it counts as fixed (a few seconds).</td></tr>
     <tr><td><span class="pill warn">recovering</span></td><td>The tunnel stopped answering and WG Shield is fixing it: a restart, or another tunnel - the same country first (see 7). The banner says which step.</td></tr>
+    <tr><td><span class="pill warn">waiting</span></td><td>The phone suspended mobile data, usually during a call on the other SIM. The tunnel stays as it is and goes on by itself when data is back (see 7, Self-healing).</td></tr>
     <tr><td><span class="pill bad">down</span></td><td>Nothing answers through the tunnel (or no handshake for more than 180 s) and self-healing could not fix it. Kill switch on: no internet. Off: direct connection until it answers again.</td></tr>
     <tr><td><span class="pill warn">paused</span></td><td>You paused it, or another VPN app is connected. Direct connection.</td></tr>
     <tr><td><span class="pill bad">error</span></td><td>The tunnel cannot be built (file gone or no longer valid, a kernel without WireGuard, an AmneziaWG tunnel on a kernel without AmneziaWG, the <code>wg</code> / <code>awg</code> tool refused it or is missing, an IPv6 server address with no IPv6 on the network or IPv6 off on the phone). Direct connection - the banner says why. With <strong>Kill switch on error</strong> on (see 7): no internet.</td></tr>
@@ -272,6 +273,7 @@
   </ol>
   <p>The kill switch holds during every step - nothing leaves the phone outside the tunnel. Switching a tunnel yourself, pausing or turning it off stops an attempt at once; so does deleting the tunnel an attempt started from (the next attempt starts from the tunnel that is on).</p>
   <div class="note">A typical case for auto-switch: the same tunnel file (the same key) used on two devices at once. The server answers only one of them, so restarts cannot help, but another tunnel can. Give every device its own config.</div>
+  <p><strong>During a phone call.</strong> With two SIMs, a call on the SIM that does not carry your mobile data can stop the data until you hang up. That is the phone's modem, not the tunnel. WG Shield sees that Android has suspended the network and waits: no restart, no switch to another tunnel, no notification.</p>
   <h3>Check every: 5 s, 30 s or Off</h3>
   <p>Settings → <strong>Check every</strong> decides how often the ping above is sent:</p>
   <ul>
@@ -367,6 +369,8 @@
 <div class="box">
   <h3>No internet</h3>
   <p>State <span class="pill bad">down</span>? The server does not answer, the restarts (and auto-switch, if on) did not help, and the kill switch holds. Switch to another tunnel, or pause. Stays <span class="pill warn">connecting</span>? Check the server is not blocked by ipset (see 8), then send the <strong>Report</strong>.</p>
+  <h3>No internet during a phone call</h3>
+  <p>If the banner says <em>Mobile data paused by the phone</em>, the phone stopped it for the call. No module can change that. What helps: Wi-Fi during the call, or calling from the SIM that carries your mobile data. Some phones also have a switch in their SIM settings that allows mobile data during calls on the other SIM; it may not work while that SIM is roaming.</p>
   <h3>Something looks stuck</h3>
   <p>The Dashboard does not change, the watchdog's <em>Running</em> shows <em>NO</em>, or the tunnel does not come back after the network returned: Settings → Maintenance → <strong>Restart WG Shield</strong> (tap twice). It stops the watchdog, builds the tunnel again with a new connection to the server and starts the watchdog again, in a few seconds and without a reboot. Your tunnel, settings, a pause or "off" stay as they are; the kill switch keeps blocking while it restarts. If it does not help, send the <strong>Report</strong>.</p>
   <h3>Paused and I did not pause it</h3>

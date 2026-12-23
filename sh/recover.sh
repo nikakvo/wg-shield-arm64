@@ -36,6 +36,14 @@
 # The attempt is forgotten when the tunnel answers, the user changes the
 # tunnel / pauses / turns it off, or the network changes.
 #
+# Mobile data suspended (net_suspended: usually a phone call on the other SIM):
+# no server can answer then, so missing answers and handshakes say nothing
+# about the tunnel. No restart, no switch, no notification: the status gets
+# reason suspended and the tunnel stays as it is; a recovery already under way
+# waits. $STATE/suspended holds the network's netId meanwhile; live_check
+# looks every few seconds whether data is back, and the tunnel then has
+# HEAL_WAIT s to answer ($STATE/resumed_at) before a missing one counts again.
+#
 # State: $STATE/heal (key=value): orig cur step at tried done notified def
 #
 # DNS failover (dns_fo_check): a config whose DNS line has several IPv4
@@ -87,6 +95,48 @@ tun_pingable() { [ "$S_CHECKS" != off ] && grep -qxF -e "$1" "$STATE/pingable" 2
 heal_active() { [ -f "$STATE/heal" ] && ! grep -q '^done=1' "$STATE/heal" 2>/dev/null; }
 
 live_reset() { rm -f "$STATE/dead_at" "$STATE/live_probe_at" "$STATE/alive_at"; }
+
+# susp_begin / susp_end - the default network's data is suspended / back
+susp_begin() {
+    echo "${NID:-$(cut -d'|' -f2 "$STATE/rules.key" 2>/dev/null)}" > "$STATE/suspended"
+    rm -f "$STATE/dead_at" "$STATE/resumed_at"
+    wlog INFO "mobile data is suspended (usually a phone call on the other SIM) - the tunnel stays as it is and waits"
+}
+susp_end() {
+    rm -f "$STATE/suspended" "$STATE/dead_at" "$STATE/live_probe_at"
+    mono_now > "$STATE/resumed_at"
+    wlog INFO "mobile data is no longer suspended - checking the tunnel"
+}
+# susp_tick - called by heal_tick: 0 = suspended (or just back), nothing to
+# repair in this tick. dumpsys is asked only when a recovery is about to
+# start or is running; live_check notices the end.
+susp_tick() {
+    if [ -f "$STATE/suspended" ]; then
+        # another network, or none, meanwhile
+        [ -n "$NID" ] && [ "$(cat "$STATE/suspended" 2>/dev/null)" = "$NID" ] || susp_end
+    elif [ "$H_DONE" != 1 ] && [ -n "$DEF" ]; then
+        if [ -n "$H_ORIG" ] || { [ "$ST_STATE" = down ] && [ "$ST_REASON" != no_network ]; }; then
+            net_suspended && susp_begin
+        fi
+    fi
+    if [ -f "$STATE/suspended" ]; then
+        ST_REASON=suspended
+        # the step under way gets its whole time once data is back
+        [ -n "$H_ORIG" ] && [ "$H_DONE" != 1 ] && { H_AT=$(mono_now); heal_save; }
+        return 0
+    fi
+    # just back: the tunnel needs a moment for its handshake (service.sh ticks
+    # every 2 s while resumed_at is there)
+    if [ -f "$STATE/resumed_at" ]; then
+        if [ $(( $(mono_now) - $(cat "$STATE/resumed_at" 2>/dev/null || echo 0) )) -ge "$HEAL_WAIT" ]; then
+            rm -f "$STATE/resumed_at"
+        elif [ -z "$H_ORIG" ] && [ "$ST_STATE" = down ]; then
+            ST_STATE=handshaking; ST_REASON=""
+            return 0
+        fi
+    fi
+    return 1
+}
 
 # dns_fo_check DNS - called by live_check when the tunnel answered its ping;
 # DNS = the status key dns. 0 when the active DNS server was changed (tick
@@ -140,6 +190,19 @@ dns_fo_check() {
 # writes its own files). 1 = something changed, tick now.
 live_check() {
     [ -f "$STATE/status" ] || return 0
+    # mobile data suspended: nothing to ping, only look whether it is back -
+    # at every call, with the screen off every 30 s (Battery profile)
+    if [ -f "$STATE/suspended" ]; then
+        if [ "$S_PROFILE" != always ] && ! screen_on; then
+            [ $(( $(mono_now) - ${SUSP_LOOK:-0} )) -ge 29 ] || return 0
+        fi
+        SUSP_LOOK=$(mono_now)
+        net_suspended && return 0
+        susp_end
+        # wakes the tunnel: a packet into it starts the handshake
+        [ "$S_CHECKS" = off ] || "$PING" -c 1 -w 1 -I "$IFACE" "${PROBE_TARGETS%% *}" >/dev/null 2>&1
+        return 1
+    fi
     # Checks off: no pings at all - only WireGuard's handshake rule (180 s)
     if [ "$S_CHECKS" = off ]; then
         rm -f "$STATE/live_paused"
@@ -167,6 +230,19 @@ live_check() {
         rm -f "$STATE/live_paused" "$STATE/live_probe_at"
         wlog INFO "screen on - checking the tunnel again"
     fi
+    # A call on the other SIM takes the data SIM's radio type away
+    # (gsm.network.type "LTE,LTE" -> "Unknown,LTE"): when it changes, look at
+    # once and at the next call whether data is suspended, not only after the
+    # next ping has failed
+    if [ "$_st" = up ] && [ -f "$STATE/susp_known" ]; then
+        _rt=$("$GETPROP" gsm.network.type 2>/dev/null)
+        [ -n "$SUSP_RT" ] && [ "$_rt" != "$SUSP_RT" ] && SUSP_LOOKS=2
+        SUSP_RT=$_rt; unset _rt
+        if [ "${SUSP_LOOKS:-0}" -gt 0 ]; then
+            SUSP_LOOKS=$((SUSP_LOOKS - 1))
+            net_suspended && { SUSP_LOOKS=0; susp_begin; return 1; }
+        fi
+    fi
     # Only an answer to our own ping counts: traffic coming IN proves nothing
     # (measured: with the way out blocked the server still sends for minutes).
     [ -e "${WGS_SYSNET:-/sys/class/net}/$IFACE" ] || return 0
@@ -193,9 +269,12 @@ live_check() {
     # polls) can load another tunnel, or the file imported again, while the
     # ping runs - its answer, or none, is then not the one now loaded
     _ld=$(cat "$STATE/loaded" 2>/dev/null)
-    if probe_once || { [ "$_st" = up ] && tun_pingable "$_tn" && probe_once; }; then
+    if probe_once || { [ "$_st" = up ] && tun_pingable "$_tn" && ! { net_suspended && susp_begin; } && probe_once; }; then
         [ "$(cat "$STATE/loaded" 2>/dev/null)" = "$_ld" ] || { unset _ld; return 0; }
         mono_cs > "$STATE/alive_at"
+        # does this system name NOT_SUSPENDED (net_suspended)? Learned while
+        # the network works, at most 10 looks
+        if [ ! -f "$STATE/susp_known" ] && [ "${SUSP_TRY:-0}" -lt 10 ]; then SUSP_TRY=$((${SUSP_TRY:-0} + 1)); net_suspended; fi
         # "answered a ping" stays with the name: only for the file that is
         # loaded - one imported again and not loaded yet is another server,
         # the old one answered (tun_import_one dropped the name)
@@ -206,6 +285,7 @@ live_check() {
         dns_fo_check "$_dn" && return 1
         return 0
     fi
+    [ -f "$STATE/suspended" ] && { unset _ld; return 1; }   # no answer, but not the tunnel's fault
     [ "$_st" = up ] || { unset _ld; return 0; }
     tun_pingable "$_tn" || { unset _ld; return 0; }   # never answered a ping: cannot tell
     # loaded anew while the ping ran (its live_reset): no "no answer" for it
@@ -320,7 +400,7 @@ heal_load_tunnel() {
 }
 
 heal_status() {  # the status key recover=
-    if [ -z "$H_ORIG" ]; then ST_RECOVER=""
+    if [ -z "$H_ORIG" ] || [ "$ST_REASON" = suspended ]; then ST_RECOVER=""
     elif [ "$H_DONE" = 1 ]; then ST_RECOVER="failed"
     elif [ "$H_STEP" -le "$HEAL_RESTARTS" ]; then ST_RECOVER="restart $H_STEP/$HEAL_RESTARTS"
     else ST_RECOVER="switch $H_CUR"
@@ -400,6 +480,7 @@ heal_tick() {
             heal_clear
         fi
     fi
+    susp_tick && return 0
     case "$ST_STATE" in
         up)
             if [ -n "$H_ORIG" ]; then
