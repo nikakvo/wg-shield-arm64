@@ -1,6 +1,6 @@
 {
-  "version": "2.10.2",
-  "versionCode": 22,
-  "zipUrl": "https://github.com/nikakvo/wg-shield-arm64/releases/download/v2.10.2/wg-shield-arm64-v2.10.2.zip",
+  "version": "2.11",
+  "versionCode": 23,
+  "zipUrl": "https://github.com/nikakvo/wg-shield-arm64/releases/download/v2.11/wg-shield-arm64-v2.11.zip",
   "changelog": "https://raw.githubusercontent.com/nikakvo/wg-shield-arm64/main/CHANGELOG.md"
 }
