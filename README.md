@@ -2,7 +2,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/ARM64-only-7dd3fc?style=flat-square" />
-  <img src="https://img.shields.io/badge/v2.10.2-blue?style=flat-square" />
+  <img src="https://img.shields.io/badge/v2.11-blue?style=flat-square" />
   <img src="https://img.shields.io/badge/SukiSU%20%2F%20KernelSU%20%2F%20Magisk-compatible-brightgreen?style=flat-square" />
   <img src="https://img.shields.io/badge/WireGuard%20%2B%20AmneziaWG-kernel-7dd3fc?style=flat-square" />
   <img src="https://img.shields.io/badge/WebUI-built%20in-7dd3fc?style=flat-square" />
@@ -87,7 +87,7 @@ Carrier service networks keep Android's routing - that is how IMS (VoLTE, Wi-Fi 
 
 `wgs0` is created with the type of the tunnel that is on (`wireguard` or `amneziawg`) and set up with the matching tool (`wg` or `awg`). Switching between the two types creates `wgs0` again; the `unreachable` route keeps the kill switch closed meanwhile.
 
-A watchdog follows Android's network rules as they change (`ip monitor`): a new network goes through the tunnel within a fraction of a second, a new default network is followed at once. On top of that it checks every 10 seconds (every 2 s during the first minute after boot): the right tunnel loaded, every rule in place. Rules are changed without a gap - the new ones are in place before the old ones go - so the kill switch never opens. Anything off is put back and logged.
+A watchdog follows Android's network rules as they change (`ip monitor`): a new network goes through the tunnel within a fraction of a second, a new default network is followed at once. It sleeps while nothing changes: `ip monitor` (networks, its own rules, `wgs0`), `inotifyd` (settings, the active tunnel's file, the iptables lock file) and `resetprop -w` (screen, radio type) wake it, then it checks everything: the right tunnel loaded, every rule in place. While the tunnel is not up yet it checks every few seconds, and every 15 minutes in any case. Where one of these sources is missing it checks every 10 seconds instead. Rules are changed without a gap - the new ones are in place before the old ones go - so the kill switch never opens. Anything off is put back and logged.
 
 ---
 
@@ -207,7 +207,7 @@ internet
 
 ### Status file (for other modules)
 
-`/data/adb/wg-shield/state/status`, rewritten atomically on every watchdog pass (up to 1.0-r3: `/data/adb/wg-shield-state/status` - a copy is kept there only while VPN Hotspot older than 1.0-r15 or DNSCrypt Proxy older than 2.1.18-r23 is installed):
+`/data/adb/wg-shield/state/status`, rewritten atomically on every watchdog pass - when something changed, not on a fixed interval, so `handshake_age`, `rx`, `tx` and `updated` can be minutes old (`ctl.sh status` refreshes them) - (up to 1.0-r3: `/data/adb/wg-shield-state/status` - a copy is kept there only while VPN Hotspot older than 1.0-r15 or DNSCrypt Proxy older than 2.1.18-r23 is installed):
 
 ```
 state=up|handshaking|down|paused|off|error

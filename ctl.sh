@@ -6,6 +6,15 @@
 MODDIR="${WGS_MODDIR:-${0%/*}}"
 [ -f "$MODDIR/sh/common.sh" ] || MODDIR=/data/adb/modules/wg-shield
 . "$MODDIR/sh/common.sh"
+# What only reads (the open WebUI asks every 4 s) runs in the root manager's
+# busybox with its built-in programs, like the watchdog: in Android's sh even
+# printf is a program of its own, the same poll takes about 6 times the CPU
+case "$1" in poll|status|log)
+    if [ "$ASH_STANDALONE" != 1 ] && [ -x "$BB" ] && { [ -z "$WGS_BB" ] || [ "$WGS_REEXEC" = 1 ]; }; then
+        export ASH_STANDALONE=1
+        exec "$BB" sh "$MODDIR/ctl.sh" "$@"
+    fi ;;
+esac
 . "$MODDIR/sh/tunnels.sh"
 . "$MODDIR/sh/net.sh"
 
@@ -67,7 +76,7 @@ set_locked() {
     esac
     settings_save || fail "cannot write $CONF"
 }
-tick_locked() { wgs_tick; lock_release; }
+tick_locked() { wgs_tick; lock_release; wake_watchdog; }
 # drop_key_copies - with the lock held: the copies of a private key that an
 # import, backup, restore or tunnel load stopped midway left (all written
 # under this lock, so none is in use); a tunnel whose name holds
@@ -192,7 +201,7 @@ route_dev() {
 # after a change that is saved already (up, resume): a lock that stays busy
 # does not undo it - the watchdog applies it at its next check
 tick_now() {
-    lock_get 20 || fail "busy - the change is saved, the watchdog applies it at its next check"
+    lock_get 20 || { wake_watchdog; fail "busy - the change is saved, the watchdog applies it at its next check"; }
     wgs_tick
     lock_release
 }
@@ -213,6 +222,32 @@ wait_up() {
         sleep 1; n=$((n + 1))
     done
     unset _wut
+    wake_watchdog
+}
+
+# poll_fast - the status while the tunnel is up and the watchdog runs on
+# events ($STATE/ev_ok): a change would have been reported to it, so the WebUI
+# (every 4 s) needs only the numbers that move by themselves, not a full tick.
+# Prints the status file with them; 1 = anything else, tick as usual
+poll_fast() {
+    [ -f "$STATE/ev_ok" ] && [ ! -f "$STATE/heal" ] && [ ! -f "$STATE/dead_at" ] && [ ! -f "$STATE/rules.dirty" ] && watchdog_alive || return 1
+    _ps=""; _pr=""; T_TYPE=""
+    while IFS='=' read -r _k _v; do
+        case "$_k" in state) _ps=$_v ;; reason) _pr=$_v ;; type) T_TYPE=$_v ;; esac
+    done 2>/dev/null < "$STATE/status"
+    [ "$_ps" = up ] && [ -z "$_pr" ] || return 1        # wgs0 gone: no handshake below
+    _now=$(epoch_now); _ps=$(wg_handshake)
+    [ "$_ps" -gt 0 ] 2>/dev/null || return 1
+    _ps=$((_now - _ps)); [ "$_ps" -ge 0 ] || _ps=0
+    [ "$_ps" -le "$DOWN_AFTER" ] || return 1
+    wg_transfer
+    while IFS= read -r _k; do
+        case "$_k" in
+            handshake_age=*) _k="handshake_age=$_ps" ;; rx=*) _k="rx=$ST_RX" ;; tx=*) _k="tx=$ST_TX" ;;
+            updated=*) _k="updated=$_now" ;;
+        esac
+        printf '%s\n' "$_k"
+    done < "$STATE/status"
 }
 
 cmd=$1; [ $# -gt 0 ] && shift
@@ -369,6 +404,7 @@ case "$cmd" in
             *) fail "usage: test <country code like BG | others | favorites>" ;;
         esac
         test_lock_get || fail "a speed test is already running"
+        wake_watchdog       # it looks after the test's leftovers should this be killed
         trap 'test_cleanup; test_lock_release' EXIT
         trap 'exit 1' INT TERM HUP
         test_run "$1"; rc=$?
@@ -474,7 +510,11 @@ case "$cmd" in
         # 3. a new watchdog, in its own session: it keeps running after the
         #    WebUI / terminal that started it is gone
         if command -v setsid >/dev/null 2>&1; then SS=setsid; elif [ -x "$BB" ]; then SS="$BB setsid"; else SS=""; fi
-        $SS ${WGS_SH:-/system/bin/sh} "$MODDIR/service.sh" </dev/null >/dev/null 2>&1 &
+        #    In the shell the root manager uses at boot (busybox, built-in
+        #    programs): in Android's sh every pass costs several times the CPU
+        if [ -n "$WGS_SH" ]; then WD_SH=$WGS_SH; elif [ -x "$BB" ]; then WD_SH="$BB sh"; export ASH_STANDALONE=1; else WD_SH=/system/bin/sh; fi
+        # shellcheck disable=SC2086 # WD_SH: a program and its applet name
+        $SS $WD_SH "$MODDIR/service.sh" </dev/null >/dev/null 2>&1 &
         n=0; while ! watchdog_alive && [ "$n" -lt 30 ]; do sleep 0.1 2>/dev/null || sleep 1; n=$((n + 1)); done
         watchdog_alive || fail "the watchdog did not start - reboot the phone"
         [ "$rs_busy" = 0 ] || fail "busy - the watchdog runs again, the tunnel was not rebuilt - try again"
@@ -484,10 +524,15 @@ case "$cmd" in
         print_status
         ;;
     poll)
-        if lock_try; then wgs_tick; lock_release; fi
-        settings_load
-        echo "ok=1"
-        cat "$STATE/status" 2>/dev/null
+        if p_st=$(poll_fast); then settings_load; echo "ok=1"; printf '%s\n' "$p_st"
+        else
+            if lock_try; then wgs_tick; lock_release; fi
+            settings_load
+            echo "ok=1"
+            cat "$STATE/status" 2>/dev/null
+        fi
+        # events: the watchdog waits for changes; no: it checks every 10 s
+        if [ -f "$STATE/ev_ok" ]; then echo "watch=events"; else echo "watch=timer"; fi
         echo "active=$S_ACTIVE"
         echo "last=$S_LAST"
         echo "version=$(sed -n 's/^version=//p' "$MODDIR/module.prop")"

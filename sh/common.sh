@@ -56,6 +56,16 @@ else
     unset _b
 fi
 GETPROP="${WGS_GETPROP:-/system/bin/getprop}"
+# resetprop of the root manager: "-w NAME VALUE" sleeps until the property is
+# no longer VALUE (service.sh: screen, radio). None: getprop is asked instead.
+if [ -n "$WGS_RESETPROP" ]; then RESETPROP=$WGS_RESETPROP
+else
+    RESETPROP=""
+    for _b in "$WGS_ADB_DIR/ksu/bin/resetprop" "$WGS_ADB_DIR/ap/bin/resetprop" "$(command -v resetprop 2>/dev/null)"; do
+        [ -n "$_b" ] && [ -x "$_b" ] && { RESETPROP=$_b; break; }
+    done
+    unset _b
+fi
 RT_TABLES="${WGS_RT_TABLES:-/data/misc/net/rt_tables}"
 
 IFACE=wgs0
@@ -81,8 +91,14 @@ awg_kernel_ver() { cat "$AWG_SYS/version" 2>/dev/null; }
 QUIET_ON_SHUTDOWN=0
 
 # ---- small helpers -----------------------------------------------------------
-mono_now() { cut -d. -f1 /proc/uptime; }
+# read is a builtin: no program for the time since boot
+mono_now() { read -r _mn _ < /proc/uptime; echo "${_mn%%.*}"; }
 epoch_now() { date +%s; }
+
+# the watchdog's event pipe (service.sh). wake_watchdog: something was changed,
+# look at everything now. Opened read+write, so it never blocks.
+EVT="$STATE/events"
+wake_watchdog() { [ -p "$EVT" ] && echo wake 1<>"$EVT"; return 0; } 2>/dev/null
 
 shutting_down() {
     [ -x "$GETPROP" ] || return 1
@@ -196,7 +212,8 @@ settings_load() {
     [ -f "$CONF" ] || return 0
     # "|| [ -n ]": a last line without a line break (edited by hand) counts too
     while IFS='=' read -r k v || [ -n "$k" ]; do
-        v=$(printf '%s' "$v" | tr -d '\r')
+        # edited on Windows: a carriage return at the end of the line
+        case "$v" in *[!A-Za-z0-9._-]*) v=$(printf '%s' "$v" | tr -d '\r') ;; esac
         case "$k" in
             ACTIVE) tunnel_name_ok "$v" && S_ACTIVE=$v ;;
             LAST) tunnel_name_ok "$v" && S_LAST=$v ;;

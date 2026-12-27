@@ -77,10 +77,12 @@ probe_once() {
     unset _p; return 1
 }
 # time since boot in 1/100 s (alive_at / dead_at: a second is too coarse)
-mono_cs() { cut -d' ' -f1 /proc/uptime | tr -d .; }
+mono_cs() { read -r _mn _ < /proc/uptime; echo "${_mn%.*}${_mn#*.}"; }
 # screen on? debug.tracing.screen_state (Android's power service: 1 off,
 # 2 on), else dumpsys power; unknown = on (check rather than miss a failure)
+# (service.sh keeps SCR from Android's own reports: then nothing is asked)
 screen_on() {
+    case "$SCR" in on) return 0 ;; off) return 1 ;; esac
     case "$("$GETPROP" debug.tracing.screen_state 2>/dev/null)" in 1) return 1 ;; 2) return 0 ;; esac
     case "$("$DUMPSYS" power 2>/dev/null | grep -m1 -o 'mWakefulness=[A-Za-z]*')" in
         *=Awake) return 0 ;; *=*) return 1 ;;
@@ -186,9 +188,19 @@ dns_fo_check() {
     return $_fr
 }
 
-# live_check - run by the watchdog between ticks, without the lock (it only
-# writes its own files). 1 = something changed, tick now.
+# live_check - the whole check in one go: is one due, ping, judge the result.
+# 1 = something changed, tick now. The watchdog runs the three parts itself,
+# the ping (up to 12 s) beside its loop. No lock: only files of its own.
 live_check() {
+    live_due
+    case $? in 0) return 0 ;; 1) return 1 ;; esac
+    live_probe
+    live_result $?
+}
+
+# live_due - 0 nothing to do now, 1 tick now, 2 ping now (live_probe): L_ST,
+# L_TN, L_DN = state, tunnel and dns of the status file, L_LD = the tunnel load
+live_due() {
     [ -f "$STATE/status" ] || return 0
     # mobile data suspended: nothing to ping, only look whether it is back -
     # at every call, with the screen off every 30 s (Battery profile)
@@ -209,9 +221,9 @@ live_check() {
         if [ -f "$STATE/dead_at" ]; then live_reset; return 1; fi   # forget "no answer"
         live_reset; return 0
     fi
-    _st=""; _ks=""; _tn=""; _dn=""
+    _st=""; _ks=""; _tn=""; _dn=""; _nw="?"
     while IFS='=' read -r _k _v; do
-        case "$_k" in state) _st=$_v ;; killswitch) _ks=$_v ;; tunnel) _tn=$_v ;; dns) _dn=$_v ;; esac
+        case "$_k" in state) _st=$_v ;; killswitch) _ks=$_v ;; tunnel) _tn=$_v ;; dns) _dn=$_v ;; default_net) _nw=$_v ;; esac
     done 2>/dev/null < "$STATE/status"
     case "$_st" in
         up) : ;;
@@ -230,11 +242,14 @@ live_check() {
         rm -f "$STATE/live_paused" "$STATE/live_probe_at"
         wlog INFO "screen on - checking the tunnel again"
     fi
+    # no network: no answer is possible, and none says anything about the tunnel
+    [ -n "$_nw" ] || return 0
     # A call on the other SIM takes the data SIM's radio type away
     # (gsm.network.type "LTE,LTE" -> "Unknown,LTE"): when it changes, look at
     # once and at the next call whether data is suspended, not only after the
     # next ping has failed
-    if [ "$_st" = up ] && [ -f "$STATE/susp_known" ]; then
+    # (service.sh with radio events does this itself, RADIO_EV=1)
+    if [ "$RADIO_EV" != 1 ] && [ "$_st" = up ] && [ -f "$STATE/susp_known" ]; then
         _rt=$("$GETPROP" gsm.network.type 2>/dev/null)
         [ -n "$SUSP_RT" ] && [ "$_rt" != "$SUSP_RT" ] && SUSP_LOOKS=2
         SUSP_RT=$_rt; unset _rt
@@ -252,14 +267,15 @@ live_check() {
     # recovery) is enough;
     # a recovery in progress is followed at every call (each step has only
     # HEAL_WAIT s to answer). A network change or the screen coming on
-    # removes live_probe_at = check at once.
+    # removes live_probe_at = check at once. (LIVE_NOW=1: service.sh keeps
+    # these times itself)
     _iv=0
     if [ "$_st" != up ]; then
         _iv=15; [ "$S_CHECKS" = 30 ] && ! heal_active && _iv=30
     elif [ "$S_CHECKS" = 30 ] && ! heal_active; then
         _iv=29     # (the calls come every ~5.1 s: 29 keeps it at 30, not 35)
     fi
-    if [ "$_iv" -gt 0 ]; then
+    if [ "$_iv" -gt 0 ] && [ "$LIVE_NOW" != 1 ]; then
         _last=$(cat "$STATE/live_probe_at" 2>/dev/null || echo 0)
         [ $(( _now - _last )) -ge "$_iv" ] || return 0
     fi
@@ -268,34 +284,51 @@ live_check() {
     # file's checksum). No lock is held here: a tick of ctl.sh (the WebUI
     # polls) can load another tunnel, or the file imported again, while the
     # ping runs - its answer, or none, is then not the one now loaded
-    _ld=$(cat "$STATE/loaded" 2>/dev/null)
-    if probe_once || { [ "$_st" = up ] && tun_pingable "$_tn" && ! { net_suspended && susp_begin; } && probe_once; }; then
-        [ "$(cat "$STATE/loaded" 2>/dev/null)" = "$_ld" ] || { unset _ld; return 0; }
+    L_ST=$_st; L_TN=$_tn; L_DN=$_dn
+    L_LD=$(cat "$STATE/loaded" 2>/dev/null)
+    return 2
+}
+
+# live_probe - the ping itself, for live_due's L_* (may run in a subshell:
+# changes files only). 0 an answer, 1 none, 2 none because mobile data is
+# suspended, 3 an answer and the DNS server was changed, 4 another tunnel was
+# loaded meanwhile
+live_probe() {
+    if probe_once || { [ "$L_ST" = up ] && tun_pingable "$L_TN" && ! { net_suspended && susp_begin; } && probe_once; }; then
+        [ "$(cat "$STATE/loaded" 2>/dev/null)" = "$L_LD" ] || return 4
         mono_cs > "$STATE/alive_at"
+        # the tunnel answers: does its DNS server? (several servers in the DNS line)
+        [ ! -f "$STATE/dead_at" ] && dns_fo_check "$L_DN" && return 3
+        return 0
+    fi
+    [ -f "$STATE/suspended" ] && return 2
+    return 1
+}
+
+# live_result RC - what live_probe's answer means. 1 = tick now
+live_result() {
+    [ "$1" != 4 ] || return 0
+    if [ "$1" = 0 ] || [ "$1" = 3 ]; then
         # does this system name NOT_SUSPENDED (net_suspended)? Learned while
         # the network works, at most 10 looks
         if [ ! -f "$STATE/susp_known" ] && [ "${SUSP_TRY:-0}" -lt 10 ]; then SUSP_TRY=$((${SUSP_TRY:-0} + 1)); net_suspended; fi
         # "answered a ping" stays with the name: only for the file that is
         # loaded - one imported again and not loaded yet is another server,
         # the old one answered (tun_import_one dropped the name)
-        tun_pingable "$_tn" || { [ "$_ld" = "$_tn $(cksum < "$(tun_file "$_tn")" 2>/dev/null | awk '{ print $1 }')" ] && echo "$_tn" >> "$STATE/pingable"; }
-        unset _ld
+        tun_pingable "$L_TN" || { [ "$L_LD" = "$L_TN $(cksum < "$(tun_file "$L_TN")" 2>/dev/null | awk '{ print $1 }')" ] && echo "$L_TN" >> "$STATE/pingable"; }
         if [ -f "$STATE/dead_at" ]; then rm -f "$STATE/dead_at"; return 1; fi
-        # the tunnel answers: does its DNS server? (several servers in the DNS line)
-        dns_fo_check "$_dn" && return 1
-        return 0
+        [ "$1" != 3 ]; return
     fi
-    [ -f "$STATE/suspended" ] && { unset _ld; return 1; }   # no answer, but not the tunnel's fault
-    [ "$_st" = up ] || { unset _ld; return 0; }
-    tun_pingable "$_tn" || { unset _ld; return 0; }   # never answered a ping: cannot tell
+    [ "$1" != 2 ] || return 1                 # no answer, but not the tunnel's fault
+    [ "$L_ST" = up ] || return 0
+    tun_pingable "$L_TN" || return 0          # never answered a ping: cannot tell
     # loaded anew while the ping ran (its live_reset): no "no answer" for it
-    [ "$(cat "$STATE/loaded" 2>/dev/null)" = "$_ld" ] || { unset _ld; return 0; }
-    unset _ld
+    [ "$(cat "$STATE/loaded" 2>/dev/null)" = "$L_LD" ] || return 0
     _a=$(cat "$STATE/alive_at" 2>/dev/null || echo -1)
     _d=$(cat "$STATE/dead_at" 2>/dev/null || echo -1)
     if [ "$_d" -le "$_a" ] 2>/dev/null; then
         mono_cs > "$STATE/dead_at"
-        wlog WARN "$_tn: no answer through the tunnel (ping $(echo $PROBE_TARGETS | sed 's/ / and /g'))"
+        wlog WARN "$L_TN: no answer through the tunnel (ping $(echo $PROBE_TARGETS | sed 's/ / and /g'))"
     fi
     return 1
 }

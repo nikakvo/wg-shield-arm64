@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.11
+
+WG Shield now sleeps while nothing changes.
+
+* **Far less CPU in the background** - up to 2.10.2 the module checked everything every 10 seconds. Now the system tells it when something changed (network, routing rules, DNS redirect, settings, screen) and it sleeps in between; a full check still runs every 15 minutes, and every few seconds while the tunnel is not up. On the test phone its use went from about 4.3 % of one CPU core to 0.3-0.4 %
+* **Internet is back sooner after a time without any network** - the module no longer waits for a ping that cannot be answered, and it does not restart a healthy tunnel for it. On the test phone traffic runs again less than 4 seconds after Wi-Fi is switched on
+* **Recovery ends with the first answer** - while a tunnel is being recovered it is pinged every 2 seconds, so no second restart is started for a tunnel that works again
+* **The open WebUI needs less CPU** - while the tunnel is up it reads only the numbers that change
+* **Restart WG Shield** starts the watchdog the same light way as at boot
+* **Dashboard > Watchdog > Mode** shows whether the module acts on changes. Where the phone does not report them, it checks every 10 seconds as before (`ctl.sh poll`: `watch=events` or `watch=timer`)
+* **Status file for other modules** - rewritten when something changed, not every 10 seconds: `handshake_age`, `rx`, `tx` and `updated` can be minutes old, `ctl.sh status` refreshes them
+* README and Help: how the watchdog works now
+
+---
+
 ## 2.10.2
 
 A phone call on the other SIM no longer upsets the tunnel.
