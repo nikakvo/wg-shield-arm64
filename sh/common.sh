@@ -100,6 +100,28 @@ epoch_now() { date +%s; }
 EVT="$STATE/events"
 wake_watchdog() { [ -p "$EVT" ] && echo wake 1<>"$EVT"; return 0; } 2>/dev/null
 
+# ---- only our own processes -------------------------------------------------------
+# Android has 32768 process numbers and gives the number of an ended process to
+# another program within minutes. So a noted number alone is never enough to
+# stop something: it must still be ours.
+cmd_of() { tr '\0' ' ' 2>/dev/null < "/proc/$1/cmdline"; }
+is_watchdog() {  # PID - this module's service.sh, not the one of another module
+    [ -n "$1" ] || return 1
+    case "$(cmd_of "$1")" in *"$MODDIR/service.sh "*|*/wg-shield/service.sh\ *) return 0 ;; esac
+    return 1
+}
+is_helper() {    # PID - a program the watchdog waits for (service.sh, feed)
+    [ -n "$1" ] || return 1
+    case "$(cmd_of "$1")" in *"$IP monitor link route rule "*|*"inotifyd - $DATA:wy "*) return 0 ;; esac
+    return 1
+}
+stop_child() {   # PID - stop it if this shell started it and it still runs
+    [ -n "$1" ] && read -r _sc 2>/dev/null < "/proc/$1/stat" || return 0
+    _sc=${_sc##*) }; _sc=${_sc#* }
+    [ "${_sc%% *}" = $$ ] && kill "$1" 2>/dev/null
+    return 0
+}
+
 shutting_down() {
     [ -x "$GETPROP" ] || return 1
     [ -n "$("$GETPROP" sys.powerctl 2>/dev/null)" ] && return 0

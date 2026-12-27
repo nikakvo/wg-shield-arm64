@@ -30,7 +30,7 @@ MODDIR=${0%/*}
 
 mkdir -p "$STATE"
 old=$(cat "$STATE/watchdog.pid" 2>/dev/null)
-if [ -n "$old" ] && [ "$old" != $$ ] && kill -0 "$old" 2>/dev/null && grep -q service.sh "/proc/$old/cmdline" 2>/dev/null; then
+if [ -n "$old" ] && [ "$old" != $$ ] && is_watchdog "$old"; then
     exit 0
 fi
 echo $$ > "$STATE/watchdog.pid"
@@ -53,22 +53,29 @@ FIFO_OK=0
 MON_N=0; INO_N=0
 MON_PID=""; INO_PID=""          # subshells that run ip monitor / inotifyd and report their end
 SCR_PID=""; RAD_PID=""          # the same for resetprop; "-": does not work here
-FEED_TRIES=0; FEED_AT=0
+FEED_TRIES=0; FEED_AT=0; FEED_NEW=0
 SCR=""                          # on | off, empty = no screen events (asked instead)
 RADIO_EV=0                      # 1 = radio events work
 
 # helpers left by a watchdog that was killed, not stopped
 feeds_clean() {
-    for p in $(cat "$FEEDS" "$STATE/monitor.pid" 2>/dev/null); do
-        case "$(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline")" in
-            *service.sh*|*monitor*|*inotifyd*) [ "$p" = $$ ] || kill "$p" 2>/dev/null ;;
-        esac
+    for p in $(sed 's/.* //' "$FEEDS" 2>/dev/null); do
+        [ "$p" != $$ ] && { is_watchdog "$p" || is_helper "$p"; } && kill "$p" 2>/dev/null
     done
     rm -f "$FEEDS" "$STATE/monitor.pid" "$STATE/ev_ok"
 }
+# feeds_forget TAG - before a new helper of this kind starts: the list holds
+# only what runs now
+feeds_forget() {
+    [ -f "$FEEDS" ] || return 0
+    _fl=""
+    while read -r _ft _fp; do [ "$_ft" = "$1" ] || _fl="$_fl$_ft $_fp
+"; done < "$FEEDS"
+    printf '%s' "$_fl" > "$FEEDS"
+}
 feeds_stop() {
-    kill "$!" 2>/dev/null       # started just now, its pid not noted yet
-    for p in "$MON_PID" "$INO_PID" "$SCR_PID" "$RAD_PID" "$PROBE_PID"; do [ "${p:--}" != - ] && kill "$p" 2>/dev/null; done
+    stop_child "$!"             # started just now, its pid not noted yet
+    for p in "$MON_PID" "$INO_PID" "$SCR_PID" "$RAD_PID" "$PROBE_PID"; do [ "${p:--}" = - ] || stop_child "$p"; done
     feeds_clean
 }
 # feed TAG COMMAND... - runs COMMAND with its output into the FIFO, in a
@@ -76,6 +83,7 @@ feeds_stop() {
 FEED_N=0
 feed() {
     FEED_N=$((FEED_N + 1))
+    feeds_forget "$1"
     (
         # stopped just while the program starts (_c not known yet): noted in _q
         _c=""; _q=""
@@ -85,16 +93,17 @@ feed() {
         "$@" >&3 2>/dev/null </dev/null &
         _c=$!
         [ -z "$_q" ] || { kill "$_c" 2>/dev/null; exit 0; }
-        echo "$_c" >> "$FEEDS"
+        echo "$_tag $_c" >> "$FEEDS"
         [ "$_tag" = monitor ] && echo "$_c" > "$STATE/monitor.pid"
         wait "$_c"
         echo "EXIT $_tag $FEED_N #E" >&3
     ) &
     FEED_PID=$!
-    echo "$FEED_PID" >> "$FEEDS"
+    echo "$1 $FEED_PID" >> "$FEEDS"
 }
 # prop_feed TAG PROPERTY - "TAG <value>" at every change of an Android property
 prop_feed() {
+    feeds_forget "$1"
     (
         _c=""; _q=""; _same=0
         trap '_q=1; [ -z "$_c" ] || { kill "$_c" 2>/dev/null; exit 0; }' TERM INT
@@ -115,7 +124,7 @@ prop_feed() {
         echo "EXIT $1 #E" >&3
     ) &
     FEED_PID=$!
-    echo "$FEED_PID" >> "$FEEDS"
+    echo "$1 $FEED_PID" >> "$FEEDS"
 }
 
 # props_start - at boot the screen property is still empty (it comes with the
@@ -179,7 +188,7 @@ feeds_check() {
     if [ "$FIFO_OK" = 1 ] && { [ -z "$MON_PID" ] || { [ -z "$INO_PID" ] && [ -n "$INO_BIN" ]; }; }; then
         [ $((NOW - FEED_AT)) -ge "$FULL" ] && FEED_TRIES=0
         if [ "$FEED_TRIES" -lt 3 ]; then
-            FEED_TRIES=$((FEED_TRIES + 1)); FEED_AT=$NOW
+            FEED_TRIES=$((FEED_TRIES + 1)); FEED_AT=$NOW; FEED_NEW=1
             if [ -z "$MON_PID" ]; then
                 if mon_start; then wlog INFO "watching network changes (ip monitor, pid $(cat "$STATE/monitor.pid" 2>/dev/null))"
                 elif [ "$FEED_TRIES" = 3 ]; then wlog WARN "cannot watch network changes - checking every $TICK s only"; fi
@@ -305,7 +314,7 @@ probe_start() {
 }
 probe_cancel() {    # the network changed: an answer, or none, says nothing now
     [ -n "$PROBE_PID" ] || return 0
-    kill "$PROBE_PID" 2>/dev/null; PROBE_PID=""
+    stop_child "$PROBE_PID"; PROBE_PID=""
     rm -f "$RES"
 }
 probe_done() {      # 0 = the result is there, in PROBE_RC
@@ -429,6 +438,9 @@ do_tick() {
     feeds_check
     props_start
     plan
+    # a helper was (re)started after this pass: what changed before it listened
+    # was not reported, so look once more
+    [ "$FEED_NEW" = 0 ] || { FEED_NEW=0; at_most TICK_AT $((NOW + 2)); }
     [ "$LOCK_OK" = 1 ] || { nat_matters && at_most N_AT $((NOW + TICK)); }
 }
 # when is the next one needed, if nothing is reported until then?
@@ -472,7 +484,7 @@ plan() {
 _gp=""
 wd_stop() {
     set +f
-    [ -n "$_gp" ] && kill "$_gp" 2>/dev/null
+    stop_child "$_gp"
     rm -rf "$STATE"/*.tmp."$$" "$STATE"/rules.batch."$$".* "$STATE"/fast."$$" "$STATE"/fast."$$".* \
            "$STATE"/setconf."$$" "$CONF".tmp."$$" "$MODDIR"/module.prop.tmp."$$" "$LEGACY_STATE"/status.tmp."$$" 2>/dev/null
     lock_release

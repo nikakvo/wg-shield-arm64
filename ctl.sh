@@ -143,7 +143,7 @@ lanc_rows() {
 
 watchdog_alive() {
     p=$(cat "$STATE/watchdog.pid" 2>/dev/null)
-    [ -n "$p" ] && kill -0 "$p" 2>/dev/null && grep -q service.sh "/proc/$p/cmdline" 2>/dev/null
+    is_watchdog "$p"
 }
 
 # exitip over HTTPS: Android's own curl (the root manager's busybox wget has
@@ -483,11 +483,11 @@ case "$cmd" in
         p=$(cat "$STATE/watchdog.pid" 2>/dev/null)
         if watchdog_alive; then
             kill "$p" 2>/dev/null
-            n=0; while kill -0 "$p" 2>/dev/null && [ "$n" -lt 50 ]; do sleep 0.1 2>/dev/null || sleep 1; n=$((n + 1)); done
-            kill -0 "$p" 2>/dev/null && kill -9 "$p" 2>/dev/null
+            n=0; while is_watchdog "$p" && [ "$n" -lt 50 ]; do sleep 0.1 2>/dev/null || sleep 1; n=$((n + 1)); done
+            is_watchdog "$p" && kill -9 "$p" 2>/dev/null
         fi
         m=$(cat "$STATE/monitor.pid" 2>/dev/null)
-        [ -n "$m" ] && grep -q monitor "/proc/$m/cmdline" 2>/dev/null && kill "$m" 2>/dev/null
+        is_helper "$m" && kill "$m" 2>/dev/null
         rm -f "$STATE/watchdog.pid" "$STATE/monitor.pid" "$STATE/events"
         # 2. a fresh tunnel interface (new port, new handshake) and a fresh
         #    recovery; the kill switch holds meanwhile (table 51820's
@@ -634,7 +634,7 @@ case "$cmd" in
         echo "key $(cat "$STATE/rules.key" 2>/dev/null)"
         echo "kept on their own network (uids): $(cat "$STATE/exempt_uids" 2>/dev/null || echo "$NETSTACK_UID (package manager not asked yet)")"
         echo; echo "== networks (netId interface class table)"; tail -n +3 "$STATE/nets" 2>/dev/null
-        if mon_pid=$(cat "$STATE/monitor.pid" 2>/dev/null) && [ -n "$mon_pid" ] && kill -0 "$mon_pid" 2>/dev/null; then
+        if mon_pid=$(cat "$STATE/monitor.pid" 2>/dev/null) && is_helper "$mon_pid"; then
             echo "network change watch: running (pid $mon_pid)"; else echo "network change watch: not running"; fi
         echo; echo "== netd default / VPN rules"; "$IP" rule 2>/dev/null | grep -E '^(13000|31000):'
         echo; echo "== route checks (1.1.1.1)"; "$IP" route get 1.1.1.1 2>&1 | head -n1

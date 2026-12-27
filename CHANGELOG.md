@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.12
+
+WG Shield stops only its own processes.
+
+* **Fixed: restarting or stopping the watchdog could stop a process of another program** - Android gives the number of an ended process to another program, and WG Shield 2.11 trusted some of its old numbers. Now every process is checked before it is stopped: it must have been started by WG Shield. The tunnel and the kill switch were not affected
+* **Fixed: another module's watchdog could be taken for WG Shield's own** in the status and by **Restart WG Shield**
+* **Fixed: a network change could be noticed late** if it came in the short moment in which the module was starting its network watcher again
+
+---
+
 ## 2.11
 
 WG Shield now sleeps while nothing changes.
